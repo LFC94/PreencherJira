@@ -58,7 +58,7 @@ def abrirJiraLoga(faltante=False, daily=False):
         lote.atualizar(ordem, 'incerto', 'enviado' if resposta ==
                        'enviado' else 'novo')
     if any(linha[-1] == 'incerto' for linha in linhas):
-        lote, linhas = revisarLote(faltante, daily)
+        lote, linhas = revisarLote(faltante, daily, reutilizar=True)
     pendentes = [linha for linha in linhas if linha[-1] == 'novo']
     if not pendentes:
         print("Sem itens novos para enviar.")
@@ -83,11 +83,21 @@ def abrirJiraLoga(faltante=False, daily=False):
                 f"Envio interrompido ({type(erro).__name__}). Abra o lote novamente para retomar.")
 
 
-def revisarLote(faltante=False, daily=False, excel=False):
+def revisarLote(faltante=False, daily=False, excel=False, reutilizar=None):
     modo = 'daily' if daily else 'reuniao' if faltante else 'demanda'
     lote = LoteHoras(config['url'], config['user'], anoLancamento, modo)
-    linhas = lote.carregar(lambda: verificarDiasFaltante(
-        daily) if faltante else abrirExcel())
+    if reutilizar is None and lote.tem_lote():
+        reutilizar = confirmacao(
+            "Já existe um lote salvo. Deseja reutilizar os lançamentos?",
+            default=True,
+        )
+    if reutilizar is None:
+        reutilizar = True
+    sementes = abrirExcelLancado() if not reutilizar else ()
+    historico = list(sementes) if sementes else lote.historico()
+    def gerar(): return verificarDiasFaltante(
+        daily, historico) if faltante else abrirExcel()
+    linhas = lote.carregar(gerar, reutilizar=reutilizar, seed=sementes)
     for ordem, demanda, data, segundos, estado in linhas:
         horas = "%dh %dm" % hm_from_seconds(segundos)
         print(f"{ordem + 1}. {data} | {demanda} | {horas} | {estado}")
@@ -135,95 +145,82 @@ def dataIgual(value, str_hora, str_date, created):
 
 
 def abrirExcel():
-    newTabela = []
-    newTabelaFaltante = []
     tabela = ler_excel_jira('jira.xlsx')
     tabela["Created"] = pd.to_datetime(tabela["Created"])
-    tabela = tabela.sort_values(
-        "Created", kind="stable").reset_index(drop=True)
-    for i, issue in enumerate(tabela["Issue Key"]):
-        created = tabela.loc[i, "Created"]
-        created = pd.Timestamp(created).to_pydatetime()
-        str_date = created.strftime("%d/%b/%Y")
-        str_hora = created.strftime("%H:%M:%S")
-        if checkIssue(newTabela, issue):
-            ultimoI = -1
-            for index in range(len(newTabela)):
-                value = newTabela[index]
-                if issue == value.get('issue'):
-                    ultimoI = index
-            if ultimoI < 0:
-                continue
+    curtas = {}
+    colunas_transicao = {"Author", "From String", "To String"}
+    if colunas_transicao.issubset(tabela.columns):
+        autor_usuario = tabela["Author"].astype(
+            str).str.strip().eq(str(config["user"]).strip())
+        ocorrencias_por_issue = autor_usuario.groupby(
+            tabela["Issue Key"]).transform("sum")
+        filtro = (
+            autor_usuario
+            & ocorrencias_por_issue.eq(1)
+            & tabela["From String"].astype(str).str.strip().eq("Revisão de Código")
+            & tabela["To String"].astype(str).str.strip().eq("Teste")
+        )
+        for _, registro in tabela.loc[filtro].sort_values("Created").iterrows():
+            curtas.setdefault(registro["Issue Key"],
+                              registro["Created"].to_pydatetime())
 
-            value = newTabela[ultimoI]
+    grupos = []
+    for issue, registros in tabela.groupby("Issue Key"):
+        if issue in curtas:
+            continue
+        inicio = registros["Created"].min().to_pydatetime()
+        fim = registros["Created"].max().to_pydatetime()
+        grupos.append({"issue": issue, "inicio": inicio, "fim": fim,
+                       "duracao": fim - inicio})
 
-            if value.get('str_date') == str_date:
-                newTabela[ultimoI] = dataIgual(
-                    value, str_hora, str_date, created)
+    retorno = [
+        {
+            "created": criado,
+            "str_date": criado.strftime("%d/%b/%Y"),
+            "issue": issue,
+            "str_hora": criado.strftime("%H:%M:%S"),
+            "time": int(random.uniform(30, 60) * 60),
+        }
+        for issue, criado in curtas.items()
+    ]
+    if not grupos:
+        return retorno
+    inicio = min(item["inicio"] for item in grupos).date()
+    fim = max(item["fim"] for item in grupos).date()
+    dia = inicio
+    while dia <= fim:
+        ativos = [item for item in grupos if item["inicio"].date() <=
+                  dia <= item["fim"].date()]
+        ativos.sort(key=lambda item: (item["duracao"], str(item["issue"])))
+        restante = 8 * 60 * 60
+        for item in ativos:
+            inicio_dia = datetime.combine(
+                dia, datetime.min.time()).replace(hour=8)
+            fim_dia = datetime.combine(
+                dia, datetime.min.time()).replace(hour=18)
+            limite_inicio = max(item["inicio"], inicio_dia)
+            limite_fim = min(item["fim"], fim_dia)
+            if item["inicio"].date() < dia < item["fim"].date():
+                segundos = int(random.uniform(60, 120) * 60)
+                limite_inicio = inicio_dia
             else:
-                dateIni = datetime.strptime(
-                    value.get('str_date'), "%d/%b/%Y")
-                dateFim = datetime.strptime(str_date, "%d/%b/%Y")
-                diffData = abs((dateFim-dateIni).days)
-                if (diffData == 0):
-                    createdFim = datetime.strptime(
-                        str_date + ' 18:00:00', "%d/%b/%Y %H:%M:%S")
-                    newTabela[ultimoI] = dataIgual(
-                        value, '18:00:00', value.get('str_date'), createdFim)
-                    append = dataIgual({
-                        'created': created,
-                        'str_date': str_date,
-                        'issue': issue,
-                        'str_hora': '08:00:00',
-                        'time': 0.0
-                    }, str_hora, str_date, created)
-                    newTabela.append(append)
-                else:
-                    for sum in range(diffData+1):
-                        dt = dateIni + timedelta(days=sum)
-                        min = random.uniform(50, 59)
-                        hor = random.uniform(15, 17)
-                        hora = "%d:%d:00" % (hor, min)
-                        if dt.strftime("%d/%b/%Y") == dateIni.strftime("%d/%b/%Y"):
-                            createdFim = datetime.strptime(dt.strftime(
-                                "%d/%b/%Y") + " " + hora, "%d/%b/%Y %H:%M:%S")
-
-                            newTabela[ultimoI] = dataIgual(
-                                value, hora, value.get('str_date'), createdFim)
-                        elif dt.strftime("%d/%b/%Y") == dateFim.strftime("%d/%b/%Y"):
-                            append = dataIgual({
-                                'created': dt,
-                                'str_date': str_date,
-                                'issue': issue,
-                                'str_hora': '08:00:00',
-                                'time': 0.0
-                            }, str_hora, str_date, created)
-                            newTabela.append(append)
-                        else:
-                            createdFim = datetime.strptime(dt.strftime(
-                                "%d/%b/%Y") + " " + hora, "%d/%b/%Y %H:%M:%S")
-                            append = dataIgual({
-                                'created': dt,
-                                'str_date': dt.strftime("%d/%b/%Y"),
-                                'issue': issue,
-                                'str_hora': '08:00:00',
-                                'time': 0.0
-                            }, hora, dt.strftime("%d/%b/%Y"), createdFim)
-                            newTabelaFaltante.append(append)
-
-        else:
-            newTabela.append({
-                'created': created,
-                'str_date': str_date,
-                'issue': issue,
-                'str_hora': str_hora,
-                'time': 900
-            })
-
-    countHora = separarPorData(newTabela)
-    somarFaltante(newTabela, countHora, newTabelaFaltante)
-    subtrair = subtrairHora(newTabela, separarPorData(newTabela))
-    return filtraFeriasTimeZerado(subtrair)
+                segundos = max(
+                    0, int((limite_fim - limite_inicio).total_seconds()))
+            segundos = min(segundos, restante)
+            if segundos:
+                retorno.append({"created": limite_inicio, "str_date": limite_inicio.strftime("%d/%b/%Y"),
+                                "issue": item["issue"], "str_hora": limite_inicio.strftime("%H:%M:%S"),
+                                "time": segundos})
+                restante -= segundos
+            if restante == 0:
+                break
+        if restante and ativos:
+            item = ativos[-1]
+            retorno.append({"created": datetime.combine(dia, datetime.min.time()).replace(hour=8),
+                            "str_date": dia.strftime("%d/%b/%Y"), "issue": item["issue"],
+                            "str_hora": "08:00:00", "time": restante})
+        dia += timedelta(days=1)
+    return filtraFeriasTimeZerado(retorno)
 # abrir registro
 
 
@@ -525,23 +522,28 @@ def verificarPeriodoInativo(str_date):
     return False
 
 
-def verificarDiasFaltante(daily=False):
+def verificarDiasFaltante(daily=False, lancados=None):
     global anoLancamento
-    lancados = abrirExcelLancado()
+    lancados = list(lancados) if lancados is not None else []
     totais = {item['str_date']: item['time']
               for item in separarPorData(lancados, False)}
-    dailies = {item['str_date']
-               for item in lancados if item['issue'] == 'GRA-149'}
+    issue_por_data = {
+        item['str_date']: {registro['issue'] for registro in lancados
+                           if registro['str_date'] == item['str_date']}
+        for item in lancados
+    }
     dataFaltando = []
     inicio = datetime(anoLancamento, 1, 1)
     fim = datetime(anoLancamento + 1, 1, 1)
     for deslocamento in range((fim - inicio).days):
         data = (inicio + timedelta(days=deslocamento)).strftime("%d/%b/%Y")
         if daily:
-            if data not in dailies:
+            if 'GRA-149' not in issue_por_data.get(data, set()):
                 dataFaltando.append(
                     {'str_date': data, 'issue': 'GRA-149', 'time': random.uniform(10, 20) * 60})
         else:
+            if 'GRA-71' in issue_por_data.get(data, set()):
+                continue
             lancado = totais.get(data, 0)
             if data in totais:
                 meta = random.uniform(25000, 26500)

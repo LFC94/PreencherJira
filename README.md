@@ -61,13 +61,17 @@ Certifique-se de ter o Python instalado em sua máquina com a versão 3.12.x par
    ```
    Selecionar a opção 1 - Buscar Demanda
 
+   Informe uma ou mais evolutivas no primeiro campo. Use vírgulas para
+   separar os números, por exemplo `1, 2, 3`. A busca consulta todas as
+   evolutivas informadas no mesmo relatório.
+
 8. **Escolha se deseja separar as demandas por usuário:**
 
    **Se sim:**
    O programa gera `output.xlsx` na raiz do projeto. Copie esse arquivo para `jira.xlsx` antes de escolher **Gerar Dados**.
 
    **Se não:**
-   O programa lê `STATUSPAGE/time_status.csv`, converte a coluna `Created` para uma data válida e gera automaticamente `jira.xlsx` na raiz do projeto. Não é necessário copiar ou renomear o CSV.
+   O programa lê `STATUSPAGE/time_status.csv`, normaliza os fusos horários da coluna `Created` e gera automaticamente `jira.xlsx` na raiz do projeto. Não é necessário copiar ou renomear o CSV.
 
    O arquivo `jira.xlsx` é criado sem a coluna de índice e mantém as colunas `Issue Key` e `Created`, que são usadas pelo cálculo das horas. O CSV precisa conter essas duas colunas. Quando a separação está ativada, a coluna `Author` também é usada para manter as demandas relacionadas ao usuário configurado.
 
@@ -90,9 +94,28 @@ Antes de abrir o Jira para lançar as horas, o programa exibe uma prévia
 dos itens pendentes, com data, demanda, duração de cada item e total do
 lote. O lançamento só começa depois da confirmação dessa prévia.
 
+Quando uma issue atravessa vários dias, a distribuição diária considera
+o horário da primeira e da última ocorrência. Em cada dia, a issue com
+menor intervalo entre abertura e fechamento recebe primeiro o tempo
+disponível. O restante do expediente é completado pela issue mais longa
+que ainda estiver ativa naquele dia.
+
+Se o usuário configurado aparecer uma única vez como `Author` de uma
+issue, com `From String` igual a `Revisão de Código` e `To String` igual
+a `Teste`, essa issue recebe somente um lançamento aleatório entre 30 e
+60 minutos na data dessa transição.
+
 Mantenha o banco local entre execuções. O envio pula os itens marcados
 como enviados. Se uma interrupção deixar um item incerto, confira a
 demanda, a data e a duração no Tempo antes de indicar se o item já
-consta lá ou se pode ser tentado novamente. Para calcular horas faltantes
-com base no histórico anterior ao lote, use a exportação atualizada
-`lancado.xlsx` antes da primeira revisão.
+consta lá ou se pode ser tentado novamente. O cálculo de horas faltantes
+usa todos os registros existentes do `lancamentos.sqlite3`, sem filtrar
+estado ou tipo de lote.
+
+O modo daily não cria lançamento em uma data que já tenha `GRA-149`. O
+modo reunião não cria lançamento em uma data que já tenha `GRA-71`.
+
+Quando já existir um lote no `lancamentos.sqlite3`, o programa pergunta
+se ele deve ser reutilizado. Se você escolher começar do zero, os registros
+de `lancado.xlsx` são carregados como já enviados antes dos novos cálculos,
+evitando que sejam lançados novamente.

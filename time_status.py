@@ -4,7 +4,7 @@ import pandas as pd
 from jiraone import LOGIN, PROJECT, USER, endpoint, file_reader
 from jiraone.module import time_in_status
 
-from uteis import confirmacao, inputNumber, inputText
+from uteis import confirmacao, inputText
 
 
 def exportar_jira_excel(arquivo_csv, destino="jira.xlsx", usuario=None):
@@ -26,7 +26,9 @@ def exportar_jira_excel(arquivo_csv, destino="jira.xlsx", usuario=None):
         arquivo = arquivo[arquivo["Issue Key"].isin(demandas_do_usuario)]
 
     arquivo = arquivo.copy()
-    arquivo["Created"] = pd.to_datetime(arquivo["Created"], errors="raise")
+    arquivo["Created"] = pd.to_datetime(
+        arquivo["Created"], errors="raise", utc=True
+    ).dt.tz_convert(None)
     arquivo = arquivo.sort_values("Created", kind="stable").reset_index(drop=True)
     arquivo.to_excel(destino, index=False, engine="openpyxl")
     return arquivo
@@ -61,12 +63,16 @@ def buscarDemanda():
 
     print("".center(50, "_"))
     print(" Buscar as demandas ".center(50, "-"))
-    evolutiva = inputNumber("Qual Evolutiva (1, 2, 3)")
+    evolutivas = inputText("Quais evolutivas? Separe por vírgula (ex.: 1, 2, 3)")
+    evolutivas = [item.strip() for item in evolutivas.split(",") if item.strip()]
+    if not evolutivas or any(not item.isdigit() for item in evolutivas):
+        raise ValueError("Informe uma ou mais evolutivas numéricas separadas por vírgula")
+    equipes = ", ".join(f'"Evolutiva {item}"' for item in dict.fromkeys(evolutivas))
     dataInicial = inputText("Data Inicial (Y-M-D 2023-01-01)")
     dataFinal = inputText("Data Final (Y-M-D 2023-12-31)")
 
     key = {
-        "jql": f'"Equipe de atendimento" = "Evolutiva {evolutiva}" AND created >= {dataInicial} AND created <= {dataFinal} ORDER BY created DESC, updated DESC'}
+        "jql": f'"Equipe de atendimento" in ({equipes}) AND created >= {dataInicial} AND created <= {dataFinal} ORDER BY created DESC, updated DESC'}
 
     status = time_in_status(PROJECT, key, file_reader, pprint=True, is_printable=False,
                             output_format="csv", report_folder="STATUSPAGE",
