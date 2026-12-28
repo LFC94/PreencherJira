@@ -7,6 +7,31 @@ from jiraone.module import time_in_status
 from uteis import confirmacao, inputNumber, inputText
 
 
+def exportar_jira_excel(arquivo_csv, destino="jira.xlsx", usuario=None):
+    """Converte o CSV do relatório para o formato consumido por preencher.py."""
+    arquivo = pd.read_csv(arquivo_csv)
+    colunas = {"Issue Key", "Created"}
+    ausentes = colunas - set(arquivo.columns)
+    if ausentes:
+        nomes = ", ".join(sorted(ausentes))
+        raise ValueError(f"CSV sem as colunas obrigatórias: {nomes}")
+
+    if usuario is not None and "Author" not in arquivo.columns:
+        raise ValueError("CSV sem a coluna obrigatória para separação: Author")
+
+    if usuario is not None:
+        demandas_do_usuario = arquivo.loc[
+            arquivo["Author"].eq(usuario), "Issue Key"
+        ].dropna().unique()
+        arquivo = arquivo[arquivo["Issue Key"].isin(demandas_do_usuario)]
+
+    arquivo = arquivo.copy()
+    arquivo["Created"] = pd.to_datetime(arquivo["Created"], errors="raise")
+    arquivo = arquivo.sort_values("Created", kind="stable").reset_index(drop=True)
+    arquivo.to_excel(destino, index=False, engine="openpyxl")
+    return arquivo
+
+
 def buscarDemanda():
     LOGIN.api = False
     config = json.load(open('config.json'))
@@ -54,19 +79,10 @@ def buscarDemanda():
     separar = confirmacao("Deseja separar as demanda pelo user:")
 
     if separar:
-        arquivo = pd.read_csv('STATUSPAGE/time_status.csv')
-        print(arquivo.columns)
-        arraySeparado = []
-        arraydemandas = []
-        for _, row in arquivo.iterrows():
-            if row['Author'] == config['user']:
-                arraydemandas.append(row['Issue Key'])
-
-        for _, row in arquivo.iterrows():
-            if row['Issue Key'] in arraydemandas:
-                arraySeparado.append({**row})
-
-        df1 = pd.DataFrame(arraySeparado, columns=arquivo.columns)
-        df1['Created'] = df1['Created'].apply(
-            lambda d: pd.to_datetime(d).strftime('%Y-%m-%d %H:%M:%S'))
-        df1.to_excel("output.xlsx")
+        exportar_jira_excel(
+            'STATUSPAGE/time_status.csv', 'output.xlsx', config['user']
+        )
+        print("Arquivo filtrado gerado em output.xlsx")
+    else:
+        exportar_jira_excel('STATUSPAGE/time_status.csv', 'jira.xlsx')
+        print("Arquivo completo convertido para jira.xlsx")

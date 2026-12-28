@@ -27,7 +27,7 @@ Certifique-se de ter o Python instalado em sua máquina com a versão 3.12.x par
    pipenv sync
    ```
 
-4. **Renomeie o arquivo `config.example.json` para `config.json`**
+4. **Renomeie o arquivo `config.exemplo.json` para `config.json`**
 
 5. **Preencha o arquivo `config.json` com os dados do Jira, incluindo *username*, *password*, e *url***
 
@@ -61,17 +61,38 @@ Certifique-se de ter o Python instalado em sua máquina com a versão 3.12.x par
    ```
    Selecionar a opção 1 - Buscar Demanda
 
-8. **Ira porguntar se deseja separa:**
+8. **Escolha se deseja separar as demandas por usuário:**
 
    **Se sim:**
-   Copie a lista gerada (localizada em a raiz do projeto com o nome `output.xlsx`) para a raiz do projeto com o nome `jira.xlsx`
+   O programa gera `output.xlsx` na raiz do projeto. Copie esse arquivo para `jira.xlsx` antes de escolher **Gerar Dados**.
 
    **Se não:**
-   Copie a lista gerada (localizada em `\STATUSPAGE\time_status.csv`) para a raiz do projeto com o nome `jira.xlsx`
+   O programa lê `STATUSPAGE/time_status.csv`, converte a coluna `Created` para uma data válida e gera automaticamente `jira.xlsx` na raiz do projeto. Não é necessário copiar ou renomear o CSV.
 
-10. **Para preencher os dados de horas no Jira, execute**
+   O arquivo `jira.xlsx` é criado sem a coluna de índice e mantém as colunas `Issue Key` e `Created`, que são usadas pelo cálculo das horas. O CSV precisa conter essas duas colunas. Quando a separação está ativada, a coluna `Author` também é usada para manter as demandas relacionadas ao usuário configurado.
+
+9. **Para preencher os dados de horas no Jira, execute**
 
    ```sh
    pipenv run python init.py
    ```
    Selecionar a opção 2 - Gerar Dados
+
+### Revisão e retomada dos lançamentos
+
+Use a opção **Ver horas** correspondente a demanda, reunião ou daily para
+revisar a lista e exportá-la em `printHora.xlsx`. A primeira revisão ou
+tentativa de envio fixa a lista por conta, ano e tipo em
+`lancamentos.sqlite3`. O envio apresenta essa lista para confirmação e
+usa os mesmos valores, em minutos inteiros.
+
+Antes de abrir o Jira para lançar as horas, o programa exibe uma prévia
+dos itens pendentes, com data, demanda, duração de cada item e total do
+lote. O lançamento só começa depois da confirmação dessa prévia.
+
+Mantenha o banco local entre execuções. O envio pula os itens marcados
+como enviados. Se uma interrupção deixar um item incerto, confira a
+demanda, a data e a duração no Tempo antes de indicar se o item já
+consta lá ou se pode ser tentado novamente. Para calcular horas faltantes
+com base no histórico anterior ao lote, use a exportação atualizada
+`lancado.xlsx` antes da primeira revisão.

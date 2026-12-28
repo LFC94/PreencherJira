@@ -1,4 +1,5 @@
 config.json*
+/lancamentos.sqlite3*
 /*.xlsx
 build/
 dist/

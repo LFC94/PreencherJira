@@ -3,11 +3,12 @@ import json
 import os.path
 import random
 import time
+import warnings
 from datetime import datetime, timedelta
 
 import pandas as pd
 from selenium import webdriver
-from selenium.webdriver.chrome.options import Options
+from selenium.common.exceptions import WebDriverException
 from selenium.webdriver.chrome.service import Service as ChromeService
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
@@ -15,10 +16,23 @@ from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 from webdriver_manager.chrome import ChromeDriverManager
 
-from uteis import menuTelas
+from lote_horas import LoteHoras
+from uteis import confirmacao, menuTelas
 
 config = json.load(open('config.json'))
 anoLancamento = 2023
+
+
+def ler_excel_jira(caminho):
+    """Lê exportações do Jira sem exibir o aviso de estilo ausente do arquivo."""
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message="Workbook contains no default style, apply openpyxl's default",
+            category=UserWarning,
+            module="openpyxl.styles.stylesheet",
+        )
+        return pd.read_excel(caminho, engine="openpyxl")
 
 
 def lancarHorasFaltante():
@@ -30,24 +44,73 @@ def lancarHorasDaily():
 
 
 def abrirJiraLoga(faltante=False, daily=False):
-    chrome_install = ChromeDriverManager().install()
-    folder = os.path.dirname(chrome_install)
-    chromedriver_path = os.path.join(folder, "chromedriver.exe")
+    lote, linhas = revisarLote(faltante, daily)
+    for ordem, demanda, data, segundos, estado in linhas:
+        if estado != 'incerto':
+            continue
+        print(
+            f"Confira no Tempo o item {ordem + 1}: {demanda}, {data}, {segundos // 60} min.")
+        print("Encerre outras execuções antes de reconciliar este item.")
+        resposta = input(
+            "Digite 'enviado' se consta no Tempo ou 'repetir' se está ausente: ").strip().lower()
+        if resposta not in ('enviado', 'repetir'):
+            return
+        lote.atualizar(ordem, 'incerto', 'enviado' if resposta ==
+                       'enviado' else 'novo')
+    if any(linha[-1] == 'incerto' for linha in linhas):
+        lote, linhas = revisarLote(faltante, daily)
+    pendentes = [linha for linha in linhas if linha[-1] == 'novo']
+    if not pendentes:
+        print("Sem itens novos para enviar.")
+        return
+    mostrarPreview(pendentes)
+    if not confirmacao("A prévia está correta. Iniciar o lançamento?", default=False):
+        return
 
-    service = ChromeService(chromedriver_path)
+    service = ChromeService(ChromeDriverManager().install())
+    with webdriver.Chrome(service=service) as driver:
+        url = config['url'] + "/login.jsp?permissionViolation=true&os_destination=%2Fsecure%2FTempo.jspa&page_caps=&user_role=#/my-work/timesheet"
+        driver.get(url)
+        driver.find_element(
+            By.ID, 'login-form-username').send_keys(config['user'])
+        driver.find_element(
+            By.ID, 'login-form-password').send_keys(config['password'])
+        driver.find_element(By.ID, 'login-form-submit').click()
+        try:
+            abrirRegistro(driver, lote, linhas)
+        except WebDriverException as erro:
+            print(
+                f"Envio interrompido ({type(erro).__name__}). Abra o lote novamente para retomar.")
 
-    driver = webdriver.Chrome(service=service)
 
-    url = config['url'] + "/login.jsp?permissionViolation=true&os_destination=%2Fsecure%2FTempo.jspa&page_caps=&user_role=#/my-work/timesheet"
-    driver.get(url)
-    # logar
-    driver.find_element(
-        by=By.XPATH, value='//*[@id="login-form-username"]').send_keys(config['user'])
-    driver.find_element(
-        by=By.XPATH, value='//*[@id="login-form-password"]').send_keys(config['password'])
-    driver.find_element(
-        by=By.XPATH, value='//*[@id="login-form-submit"]').click()
-    abrirRegistro(driver, faltante=faltante, daily=daily)
+def revisarLote(faltante=False, daily=False, excel=False):
+    modo = 'daily' if daily else 'reuniao' if faltante else 'demanda'
+    lote = LoteHoras(config['url'], config['user'], anoLancamento, modo)
+    linhas = lote.carregar(lambda: verificarDiasFaltante(
+        daily) if faltante else abrirExcel())
+    for ordem, demanda, data, segundos, estado in linhas:
+        horas = "%dh %dm" % hm_from_seconds(segundos)
+        print(f"{ordem + 1}. {data} | {demanda} | {horas} | {estado}")
+    if excel:
+        pd.DataFrame(
+            linhas, columns=["ordem", "issue", "str_date", "time", "estado"]
+        ).to_excel("printHora.xlsx", index=False)
+    return lote, linhas
+
+
+def mostrarPreview(linhas):
+    """Exibe exatamente os lançamentos pendentes antes de abrir o Jira."""
+    total = sum(int(linha[3]) for linha in linhas)
+    print("\n" + "-" * 60)
+    print("PRÉVIA DOS LANÇAMENTOS QUE SERÃO ENVIADOS")
+    print("-" * 60)
+    for ordem, demanda, data, segundos, _ in linhas:
+        print(f"{ordem + 1}. {data} | {demanda} | {hm_from_seconds(segundos)[0]}h "
+              f"{hm_from_seconds(segundos)[1]}m")
+    horas, minutos = hm_from_seconds(total)
+    print("-" * 60)
+    print(f"Total: {len(linhas)} lançamento(s) | {horas}h {minutos}m")
+    print("-" * 60)
 
 
 def dataIgual(value, str_hora, str_date, created):
@@ -74,7 +137,10 @@ def dataIgual(value, str_hora, str_date, created):
 def abrirExcel():
     newTabela = []
     newTabelaFaltante = []
-    tabela = pd.read_excel('jira.xlsx', engine="openpyxl")
+    tabela = ler_excel_jira('jira.xlsx')
+    tabela["Created"] = pd.to_datetime(tabela["Created"])
+    tabela = tabela.sort_values(
+        "Created", kind="stable").reset_index(drop=True)
     for i, issue in enumerate(tabela["Issue Key"]):
         created = tabela.loc[i, "Created"]
         created = pd.Timestamp(created).to_pydatetime()
@@ -155,7 +221,7 @@ def abrirExcel():
             })
 
     countHora = separarPorData(newTabela)
-    soma = somarFaltante(newTabela, countHora, newTabelaFaltante)
+    somarFaltante(newTabela, countHora, newTabelaFaltante)
     subtrair = subtrairHora(newTabela, separarPorData(newTabela))
     return filtraFeriasTimeZerado(subtrair)
 # abrir registro
@@ -165,7 +231,7 @@ def abrirExcelLancado():
     arr = []
     path_to_file = 'lancado.xlsx'
     if os.path.exists(path_to_file):
-        tabela = pd.read_excel(path_to_file, engine="openpyxl")
+        tabela = ler_excel_jira(path_to_file)
         for i, issue in enumerate(tabela["Questão-chave"]):
             created = tabela.loc[i, "data de Trabalho"]
             str_date = created.strftime("%d/%b/%Y")
@@ -181,23 +247,19 @@ def abrirExcelLancado():
     return arr
 
 
-def abrirRegistro(driver, faltante=False, daily=False):
-
-    # driver.find_element(by=By.XPATH, value='//*[@id="logAnother"]').click()
-    if faltante:
-        demanda = verificarDiasFaltante(daily=daily)
-    else:
-        demanda = abrirExcel()
-
-    for i in range(len(demanda)):
-        value = demanda[i]
-        hours = "%dh %dm" % hm_from_seconds(value.get('time'))
-        preencher(driver, value.get('issue'), hours,
-                  formataDataJira(value.get('str_date')))
-    driver.close()
+def abrirRegistro(driver, lote, linhas):
+    for ordem, demanda, data, segundos, estado in linhas:
+        if estado != 'novo':
+            continue
+        horas = "%dh %dm" % hm_from_seconds(segundos)
+        if not preencher(driver, demanda, horas, formataDataJira(data),
+                         lambda: lote.atualizar(ordem, 'novo', 'incerto')):
+            print("O lote foi atualizado por outra execução. Abra o envio novamente.")
+            return
+        lote.atualizar(ordem, 'incerto', 'enviado')
 
 
-def preencher(driver, demanda, hora, data):
+def preencher(driver, demanda, hora, data, iniciar_envio):
     print({'data': data, 'demanda': demanda}, end='\n')
     time.sleep(2)
     driver.find_element(
@@ -220,8 +282,14 @@ def preencher(driver, demanda, hora, data):
     inputData.send_keys(campo + data)
 
     time.sleep(2)
-    WebDriverWait(driver, 20).until(EC.element_to_be_clickable(
-        (By.XPATH, '//*[@id="tempo-nav"]/div[2]/div/div[3]/div[1]/div[3]/div/div/div[2]/footer/div[2]/button[1]'))).click()
+    espera = WebDriverWait(driver, 20)
+    salvar = espera.until(EC.element_to_be_clickable(
+        (By.XPATH, '//*[@id="tempo-nav"]/div[2]/div/div[3]/div[1]/div[3]/div/div/div[2]/footer/div[2]/button[1]')))
+    if not iniciar_envio():
+        return False
+    salvar.click()
+    espera.until(EC.invisibility_of_element_located((By.ID, 'started')))
+    return True
 
 
 def separarPorData(newTabela, lancado=True):
@@ -232,12 +300,8 @@ def separarPorData(newTabela, lancado=True):
 
     for i in range(len(newTabela)):
         value = newTabela[i]
-        time = value.get('time')
-        if time <= 1800:
-            time = 1800
-
         data = value.get('str_date')
-        cont = int(time)
+        cont = int(value.get('time'))
 
         if checkStrDate(countHora, data):
             for i in range(len(countHora)):
@@ -254,28 +318,14 @@ def separarPorData(newTabela, lancado=True):
 
 
 def somarFaltante(newTabela, countHora, newTabelaFaltante):
-    for i in range(len(countHora)):
-        value = countHora[i]
-        time = value.get('time')
-        if time < 28000:
-            if checkStrDate(newTabelaFaltante, value.get('str_date')):
-                for i in range(len(newTabelaFaltante)):
-                    valueFaltante = newTabelaFaltante[i]
-                    if valueFaltante.get('str_date') == value.get('str_date'):
-                        time += int(valueFaltante.get('time'))
-                        faltante = int(valueFaltante.get('time'))
-                        if time > 28000:
-                            faltante -= time - 28000
-                        if faltante > 0:
-                            newTabela.append({**valueFaltante, 'time': time})
-                        if time > 28000:
-                            break
-
-    for index in range(len(newTabelaFaltante)):
-        value = newTabelaFaltante[index]
-        if checkStrDate(newTabela, value.get('str_date')) == False:
-            newTabela.append(value)
-
+    totais = {item['str_date']: item['time'] for item in countHora}
+    for candidato in newTabelaFaltante:
+        data = candidato['str_date']
+        total = totais.get(data, 0)
+        faltante = min(int(candidato['time']), 28000 - total)
+        if faltante > 0:
+            newTabela.append({**candidato, 'time': faltante})
+            totais[data] = total + faltante
     return newTabela
 
 
@@ -477,36 +527,31 @@ def verificarPeriodoInativo(str_date):
 
 def verificarDiasFaltante(daily=False):
     global anoLancamento
-    arrLancado = separarPorData(abrirExcelLancado(), False)
+    lancados = abrirExcelLancado()
+    totais = {item['str_date']: item['time']
+              for item in separarPorData(lancados, False)}
+    dailies = {item['str_date']
+               for item in lancados if item['issue'] == 'GRA-149'}
     dataFaltando = []
-    dateIni = datetime.strptime(f'01/01/{anoLancamento}', "%d/%m/%Y")
-    t2 = datetime.strptime(f'30/12/{anoLancamento}', "%d/%m/%Y")
-    diffData = abs((dateIni-t2).days)
-    for sum in range(diffData):
-        dataAt = dateIni + timedelta(days=sum)
-        dataAt = dataAt.strftime("%d/%b/%Y")
-        if not checkStrDate(arrLancado, dataAt):
-            if daily:
-                min = random.uniform(10, 20)
+    inicio = datetime(anoLancamento, 1, 1)
+    fim = datetime(anoLancamento + 1, 1, 1)
+    for deslocamento in range((fim - inicio).days):
+        data = (inicio + timedelta(days=deslocamento)).strftime("%d/%b/%Y")
+        if daily:
+            if data not in dailies:
                 dataFaltando.append(
-                    {'str_date': dataAt, 'issue': 'GRA-149',   'time': min * 60})
-            else:
-                min = random.uniform(50, 59)
-                hor = random.uniform(6, 7)
-
-                dataFaltando.append(
-                    {'str_date': dataAt, 'issue': 'GRA-71',  'time': ((hor*60)+min)*60})
+                    {'str_date': data, 'issue': 'GRA-149', 'time': random.uniform(10, 20) * 60})
         else:
-            if not daily:
-                for index in range(len(arrLancado)):
-                    value = arrLancado[index]
-                    if value.get('str_date') == dataAt:
-                        min = random.uniform(25000, 26500)
-                        if value.get('time') < min:
-                            time = min-value.get('time')-100
-                            dataFaltando.append(
-                                {'str_date': dataAt, 'issue': 'GRA-71',  'time': time})
-                        break
+            lancado = totais.get(data, 0)
+            if data in totais:
+                meta = random.uniform(25000, 26500)
+            else:
+                meta = (random.uniform(6, 7) * 60 +
+                        random.uniform(50, 59)) * 60
+            faltante = meta - lancado
+            if faltante > 0:
+                dataFaltando.append(
+                    {'str_date': data, 'issue': 'GRA-71', 'time': faltante})
 
     return filtraFeriasTimeZerado(dataFaltando)
 
@@ -516,19 +561,22 @@ def getHorasDemandaLancadoData():
 
 
 def getHorasDemandaData():
-    printHora(separarPorData(abrirExcel(), False))
+    _, linhas = revisarLote()
+    registros = [{'str_date': data, 'time': segundos}
+                 for _, _, data, segundos, _ in linhas]
+    printHora(separarPorData(registros, False))
 
 
 def getHorasDemanda():
-    printHora(abrirExcel(), True)
+    revisarLote(excel=True)
 
 
 def getHorasFaltantes():
-    printHora(verificarDiasFaltante(), True)
+    revisarLote(faltante=True, excel=True)
 
 
 def getHorasFaltantesDaily():
-    printHora(verificarDiasFaltante(daily=True), True)
+    revisarLote(faltante=True, daily=True, excel=True)
 
 
 def menu():

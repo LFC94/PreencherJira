@@ -78,10 +78,10 @@ def extract_start(text, end):
         return None
 
 
-def confirmacao(message):
+def confirmacao(message, default=True):
     return inquirer.confirm(
         message=message,
-        default=True,
+        default=default,
         confirm_letter="s",
         reject_letter="n",
         transformer=lambda result: "Sim" if result else "Não",
