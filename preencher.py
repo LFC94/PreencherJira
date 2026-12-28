@@ -74,7 +74,7 @@ def dataIgual(value, str_hora, str_date, created):
 def abrirExcel():
     newTabela = []
     newTabelaFaltante = []
-    tabela = pd.read_excel('jira.xlsx')
+    tabela = pd.read_excel('jira.xlsx', engine="openpyxl")
     for i, issue in enumerate(tabela["Issue Key"]):
         created = tabela.loc[i, "Created"]
         created = pd.Timestamp(created).to_pydatetime()
@@ -165,7 +165,7 @@ def abrirExcelLancado():
     arr = []
     path_to_file = 'lancado.xlsx'
     if os.path.exists(path_to_file):
-        tabela = pd.read_excel(path_to_file)
+        tabela = pd.read_excel(path_to_file, engine="openpyxl")
         for i, issue in enumerate(tabela["Questão-chave"]):
             created = tabela.loc[i, "data de Trabalho"]
             str_date = created.strftime("%d/%b/%Y")

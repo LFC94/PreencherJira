@@ -281,12 +281,12 @@
         },
         "jiraone": {
             "hashes": [
-                "sha256:85262a5a003e3e2fb2e2c6f9c124dc445c20ee6624f8886cd574de89952ffd9c",
-                "sha256:effdf352243a061d2e7dfb8fddf59292db345dd224ff6c1f33dc0213ce40bc19"
+                "sha256:15f48c53644372eeaaa2e3407f5bd459fa0beb7ca6d49dbb8d2852405c906436",
+                "sha256:b86d0e45a01189b99af751c5ad0a3b8e4a0841402cb752af9a2c157ed0532bd0"
             ],
             "index": "pypi",
             "markers": "python_version >= '3.9'",
-            "version": "==0.8.6"
+            "version": "==0.9.3"
         },
         "matplotlib-inline": {
             "hashes": [
