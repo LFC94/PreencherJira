@@ -22,6 +22,19 @@ from uteis import confirmacao, menuTelas
 config = json.load(open('config.json'))
 anoLancamento = 2023
 
+# Datas anuais no formato (dia, mês). Inclua aqui feriados fixos do projeto.
+FERIADOS_FIXOS = (
+    (1, 1),    # Ano Novo
+    (21, 4),   # Dia de Tiradentes
+    (1, 5),    # Dia do Trabalho
+    (7, 9),    # Independência do Brasil
+    (12, 10),  # Nossa Senhora Aparecida
+    (2, 11),   # Dia de Finados
+    (15, 11),  # Proclamação da República
+    (20, 11),  # Consciência Negra
+    (25, 12),  # Natal
+)
+
 
 def ler_excel_jira(caminho):
     """Lê exportações do Jira sem exibir o aviso de estilo ausente do arquivo."""
@@ -471,15 +484,8 @@ def verificarPeriodoInativo(str_date):
     ]
 
     feriados = [
-        {'data': datetime(anoLancamento, 1, 1)},  # Ano Novo
-        {'data': datetime(anoLancamento, 4, 21)},  # Dia de Tiradentes
-        {'data': datetime(anoLancamento, 5, 1)},  # Dia do Trabalho
-        {'data': datetime(anoLancamento, 9, 7)},  # Independência do Brasil
-        {'data': datetime(anoLancamento, 10, 12)},  # Nossa Senhora Aparecida
-        {'data': datetime(anoLancamento, 11, 2)},  # Dia de Finados
-        {'data': datetime(anoLancamento, 11, 15)},  # Proclamação da República
-        {'data': datetime(anoLancamento, 11, 20)},  # Consciência Negra
-        {'data': datetime(anoLancamento, 12, 25)},  # Natal
+        {'data': datetime(anoLancamento, mes, dia)}
+        for dia, mes in FERIADOS_FIXOS
     ]
 
     if "periodoInativo" in config and len(config['periodoInativo']):
@@ -494,6 +500,15 @@ def verificarPeriodoInativo(str_date):
             else:
                 feriados.append(
                     {'data':  datetime.strptime(inativo['inicio'], "%d/%m/%Y")})
+
+    for fixo in config.get("periodoInativoFixo", []):
+        data = fixo.get("data", fixo.get("inicio", ""))
+        try:
+            dia, mes = [int(parte)
+                        for parte in data.replace("/", "-").split("-")]
+            feriados.append({'data': datetime(anoLancamento, mes, dia)})
+        except (TypeError, ValueError):
+            continue
 
     created = str_date
     created = datetime.strptime(created, "%d/%b/%Y")
@@ -599,4 +614,28 @@ def inicio():
     print("".center(50, "_"))
     global anoLancamento
     anoLancamento = int(input("\n Ano lancado (2023)? =>"))
+    if not periodo_inativo_no_ano(anoLancamento):
+        continuar = confirmacao(
+            f"Não há período inativo configurado para {anoLancamento}. Continuar?",
+            default=False,
+        )
+        if not continuar:
+            print("Operação cancelada.")
+            return
     menu()
+
+
+def periodo_inativo_no_ano(ano):
+    if config.get("periodoInativoFixo"):
+        return True
+    for periodo in config.get("periodoInativo", []):
+        inicio = periodo.get("inicio", "")
+        fim = periodo.get("fim", inicio)
+        try:
+            ano_inicio = datetime.strptime(inicio, "%d/%m/%Y").year
+            ano_fim = datetime.strptime(fim, "%d/%m/%Y").year
+        except ValueError:
+            continue
+        if ano_inicio <= ano <= ano_fim:
+            return True
+    return False

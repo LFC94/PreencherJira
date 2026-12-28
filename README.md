@@ -54,6 +54,18 @@ Certifique-se de ter o Python instalado em sua máquina com a versão 3.12.x par
           }
      ]
 
+   Para feriados municipais ou outras datas que se repetem todos os anos,
+   use `periodoInativoFixo` com o formato `DD/MM`. O ano será aplicado
+   automaticamente ao ano do lançamento e essas datas também serão usadas
+   na validação inicial.
+
+   ```json
+   "periodoInativoFixo": [
+     {"data": "09/07"},
+     {"data": "20/11"}
+   ]
+   ```
+
 7. **Para gerar a lista de demandas, execute**
 
    ```sh
@@ -114,6 +126,10 @@ estado ou tipo de lote.
 
 O modo daily não cria lançamento em uma data que já tenha `GRA-149`. O
 modo reunião não cria lançamento em uma data que já tenha `GRA-71`.
+
+Ao informar o ano do lançamento, o programa verifica se existe algum
+`periodoInativo` configurado para esse ano. Se não existir, pede confirmação
+antes de abrir o menu de lançamento.
 
 Quando já existir um lote no `lancamentos.sqlite3`, o programa pergunta
 se ele deve ser reutilizado. Se você escolher começar do zero, os registros
