@@ -28,8 +28,19 @@ edite os dados do Jira e as demais opções JSON e salve. O arquivo
 `jira.xlsx`, `lancado.xlsx`, o histórico SQLite ou selecione um CSV.
 A interface permite consultar até 10.000 linhas por arquivo.
 
-Na aba **Busca e lançamentos**, informe as evolutivas e datas para buscar
-demandas. Salve a configuração antes da busca. Para lançar, escolha o ano
+Na aba **Busca e lançamentos**, informe as datas e, opcionalmente, as
+evolutivas. A busca inclui demandas das evolutivas informadas ou cujo
+campo **Desenvolvedor** corresponda ao usuário da configuração.
+Se uma demanda tiver alteração de status no período e já existir antes dele,
+a exportação adiciona uma linha `inicio_periodo` na data inicial.
+O cálculo usa essa referência como início e preserva as transições originais
+na planilha. Demandas já fechadas no início não recebem essa linha.
+Com a separação por usuário, essas demandas também são preservadas.
+Para comparar a extração, marque **Testar histórico direto** antes da busca.
+O teste gera `jira_teste.xlsx` e `STATUSPAGE/change_log_teste.csv`,
+preservando `jira.xlsx`. O log informa a duração de cada fluxo. Execute
+a mesma busca com e sem a opção para comparar os tempos.
+Salve a configuração antes da busca. Para lançar, escolha o ano
 e o tipo. O lote salvo no SQLite aparece automaticamente. Se ainda não houver
 lote, use **Gerar prévia**. Marque os itens novos na coluna **Enviar** ou use
 **Marcar todos**. O botão **Enviar pendentes** solicita confirmação e envia
@@ -157,8 +168,9 @@ Certifique-se de ter o Python instalado em sua máquina com a versão 3.12.x par
    Selecionar a opção 1 - Buscar Demanda
 
    Informe uma ou mais evolutivas no primeiro campo. Use vírgulas para
-   separar os números, por exemplo `1, 2, 3`. A busca consulta todas as
-   evolutivas informadas no mesmo relatório.
+   separar os números, por exemplo `1, 2, 3`. A busca consulta essas
+   evolutivas ou o Desenvolvedor configurado. Deixe vazio para buscar
+   somente pelo Desenvolvedor.
 
 8. **Escolha se deseja separar as demandas por usuário:**
 

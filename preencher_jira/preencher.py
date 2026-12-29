@@ -209,16 +209,28 @@ def abrirExcel(historico=None, metas=None):
     for issue, registros in tabela.groupby("Issue Key"):
         if issue in curtas:
             continue
-        inicio = registros["Created"].min().to_pydatetime()
+        marcadores = (registros.loc[registros["Field"].astype(str).str.strip().str.casefold().eq("inicio_periodo")]
+                      if "Field" in registros.columns else registros.iloc[0:0])
+        if not marcadores.empty:
+            marcador = marcadores.iloc[0]
+            inicio = marcador["Created"].to_pydatetime()
+            registros = registros.loc[registros["Created"] >= inicio]
+        else:
+            inicio = registros["Created"].min().to_pydatetime()
         fim = registros["Created"].max().to_pydatetime()
         if issue in fechamento.index:
             fim = (fechamento.loc[issue] - pd.Timedelta(microseconds=1)).to_pydatetime()
+        if not marcadores.empty and pd.notna(marcador.get("Fim Período")):
+            limite_periodo = pd.Timestamp(marcador["Fim Período"]) - pd.Timedelta(microseconds=1)
+            fim = min(fim, limite_periodo.to_pydatetime())
         eventos = []
         if "To String" in registros.columns:
             status = registros
             if "Field" in status.columns:
                 status = status.loc[status["Field"].astype(str).str.strip().str.casefold().eq("status")]
             eventos = list(zip(status["Created"].dt.to_pydatetime(), status["To String"]))
+            if not marcadores.empty and pd.notna(marcador.get("To String")):
+                eventos.insert(0, (inicio, marcador["To String"]))
         data_fechamento = fechamento.loc[issue].to_pydatetime() if issue in fechamento.index else None
         grupos.append({"issue": issue, "inicio": inicio, "fim": fim,
                        "duracao": fim - inicio,
