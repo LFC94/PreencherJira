@@ -17,6 +17,7 @@ from selenium.webdriver.support.ui import WebDriverWait
 from webdriver_manager.chrome import ChromeDriverManager
 
 from .lote_horas import LoteHoras
+from .distribuicao import planejar_demandas, planejar_faltantes
 from .uteis import confirmacao, menuTelas
 
 config = json.load(open('config.json'))
@@ -109,11 +110,17 @@ def revisarLote(faltante=False, daily=False, excel=False, reutilizar=None):
         )
     if reutilizar is None:
         reutilizar = True
-    sementes = abrirExcelLancado() if not reutilizar else ()
-    historico = list(sementes) if sementes else lote.historico()
-    def gerar(): return verificarDiasFaltante(
-        daily, historico) if faltante else abrirExcel()
-    linhas = lote.carregar(gerar, reutilizar=reutilizar, seed=sementes)
+    historico = lote.historico()
+    if not historico:
+        sementes = [item for item in abrirExcelLancado()
+                    if datetime.strptime(item['str_date'], "%d/%b/%Y").year == anoLancamento]
+        if sementes:
+            importacao = LoteHoras(config['url'], config['user'], anoLancamento, 'importacao')
+            importacao.carregar(lambda: [], seed=sementes)
+    historico = lote.historico(ignorar_novos_do_modo=modo if not reutilizar else None)
+    def gerar():
+        return verificarDiasFaltante(daily, historico) if faltante else abrirExcel(historico)
+    linhas = lote.carregar(gerar, reutilizar=reutilizar)
     for ordem, demanda, data, segundos, estado in linhas:
         horas = "%dh %dm" % hm_from_seconds(segundos)
         print(f"{ordem + 1}. {data} | {demanda} | {horas} | {estado}")
@@ -160,9 +167,32 @@ def dataIgual(value, str_hora, str_date, created):
         **value, 'time': time, 'time1': time, 'time0': value.get('time'), 'time2': time2,  'str_hora': str_hora, 'str_date': str_date,  'created': created}
 
 
-def abrirExcel():
-    tabela = ler_excel_jira('jira.xlsx')
-    tabela["Created"] = pd.to_datetime(tabela["Created"])
+def preparar_transicoes(tabela):
+    obrigatorias = {"Issue Key", "Created", "Field Type", "To String"}
+    faltantes = obrigatorias - set(tabela.columns)
+    if faltantes:
+        raise ValueError(f"Colunas ausentes em jira.xlsx: {', '.join(sorted(faltantes))}")
+
+    tabela = tabela.loc[
+        tabela["Field Type"].astype(str).str.strip().str.casefold().eq("jira")
+    ].copy()
+    tabela["Created"] = pd.to_datetime(tabela["Created"], errors="raise", format="mixed")
+    tabela = tabela.dropna(subset=["Issue Key", "Created"])
+    colunas_evento = [
+        coluna for coluna in ("Issue Key", "Created", "Author", "Field", "From",
+                              "From String", "To", "To String")
+        if coluna in tabela.columns
+    ]
+    tabela = tabela.drop_duplicates(subset=colunas_evento).sort_values("Created", kind="stable")
+    fechadas = tabela["To String"].astype(str).str.strip().str.casefold().eq("closed")
+    fechamento = tabela.loc[fechadas].groupby("Issue Key")["Created"].min().dt.normalize()
+    limite = tabela["Issue Key"].map(fechamento)
+    tabela = tabela.loc[limite.isna() | (tabela["Created"] < limite)].copy()
+    return tabela, fechamento
+
+
+def abrirExcel(historico=None):
+    tabela, fechamento = preparar_transicoes(ler_excel_jira('jira.xlsx'))
     curtas = {}
     colunas_transicao = {"Author", "From String", "To String"}
     if colunas_transicao.issubset(tabela.columns):
@@ -186,57 +216,36 @@ def abrirExcel():
             continue
         inicio = registros["Created"].min().to_pydatetime()
         fim = registros["Created"].max().to_pydatetime()
+        if issue in fechamento.index:
+            fim = (fechamento.loc[issue] - pd.Timedelta(microseconds=1)).to_pydatetime()
         grupos.append({"issue": issue, "inicio": inicio, "fim": fim,
                        "duracao": fim - inicio})
 
-    retorno = [
-        {
-            "created": criado,
-            "str_date": criado.strftime("%d/%b/%Y"),
-            "issue": issue,
-            "str_hora": criado.strftime("%H:%M:%S"),
-            "time": int(random.uniform(30, 60) * 60),
-        }
-        for issue, criado in curtas.items()
-    ]
-    if not grupos:
-        return retorno
-    inicio = min(item["inicio"] for item in grupos).date()
-    fim = max(item["fim"] for item in grupos).date()
-    dia = inicio
-    while dia <= fim:
-        ativos = [item for item in grupos if item["inicio"].date() <=
-                  dia <= item["fim"].date()]
-        ativos.sort(key=lambda item: (item["duracao"], str(item["issue"])))
-        restante = 8 * 60 * 60
-        for item in ativos:
-            inicio_dia = datetime.combine(
-                dia, datetime.min.time()).replace(hour=8)
-            fim_dia = datetime.combine(
-                dia, datetime.min.time()).replace(hour=18)
-            limite_inicio = max(item["inicio"], inicio_dia)
-            limite_fim = min(item["fim"], fim_dia)
-            if item["inicio"].date() < dia < item["fim"].date():
-                segundos = int(random.uniform(60, 120) * 60)
-                limite_inicio = inicio_dia
-            else:
-                segundos = max(
-                    0, int((limite_fim - limite_inicio).total_seconds()))
-            segundos = min(segundos, restante)
-            if segundos:
-                retorno.append({"created": limite_inicio, "str_date": limite_inicio.strftime("%d/%b/%Y"),
-                                "issue": item["issue"], "str_hora": limite_inicio.strftime("%H:%M:%S"),
-                                "time": segundos})
-                restante -= segundos
-            if restante == 0:
-                break
-        if restante and ativos:
-            item = ativos[-1]
-            retorno.append({"created": datetime.combine(dia, datetime.min.time()).replace(hour=8),
-                            "str_date": dia.strftime("%d/%b/%Y"), "issue": item["issue"],
-                            "str_hora": "08:00:00", "time": restante})
-        dia += timedelta(days=1)
-    return filtraFeriasTimeZerado(retorno)
+    registros = planejar_demandas(grupos, curtas, historico or [])
+    return [item for item in filtraFeriasTimeZerado(registros)
+            if datetime.strptime(item["str_date"], "%d/%b/%Y").year == anoLancamento]
+
+
+def gerar_planos_integrados(historico):
+    demanda = abrirExcel(historico)
+    base = historico + demanda
+    datas_ativas = {item["str_date"] for item in base}
+    daily = [item for item in verificarDiasFaltante(True, base)
+             if item["str_date"] in datas_ativas]
+    reuniao = [item for item in verificarDiasFaltante(False, base + daily)
+               if item["str_date"] in datas_ativas]
+    return {"demanda": demanda, "daily": daily, "reuniao": reuniao}
+
+
+def recalcular_lotes():
+    lote = LoteHoras(config['url'], config['user'], anoLancamento, 'demanda')
+    if not lote.historico():
+        sementes = [item for item in abrirExcelLancado()
+                    if datetime.strptime(item['str_date'], "%d/%b/%Y").year == anoLancamento]
+        if sementes:
+            importacao = LoteHoras(config['url'], config['user'], anoLancamento, 'importacao')
+            importacao.carregar(lambda: [], seed=sementes)
+    return lote.recalcular_pendentes(gerar_planos_integrados)
 # abrir registro
 
 
@@ -542,39 +551,10 @@ def verificarPeriodoInativo(str_date):
 
 
 def verificarDiasFaltante(daily=False, lancados=None):
-    global anoLancamento
-    lancados = list(lancados) if lancados is not None else []
-    totais = {item['str_date']: item['time']
-              for item in separarPorData(lancados, False)}
-    issue_por_data = {
-        item['str_date']: {registro['issue'] for registro in lancados
-                           if registro['str_date'] == item['str_date']}
-        for item in lancados
-    }
-    dataFaltando = []
-    inicio = datetime(anoLancamento, 1, 1)
-    fim = datetime(anoLancamento + 1, 1, 1)
-    for deslocamento in range((fim - inicio).days):
-        data = (inicio + timedelta(days=deslocamento)).strftime("%d/%b/%Y")
-        if daily:
-            if 'GRA-149' not in issue_por_data.get(data, set()):
-                dataFaltando.append(
-                    {'str_date': data, 'issue': 'GRA-149', 'time': random.uniform(10, 20) * 60})
-        else:
-            if 'GRA-71' in issue_por_data.get(data, set()):
-                continue
-            lancado = totais.get(data, 0)
-            if data in totais:
-                meta = random.uniform(25000, 26500)
-            else:
-                meta = (random.uniform(6, 7) * 60 +
-                        random.uniform(50, 59)) * 60
-            faltante = meta - lancado
-            if faltante > 0:
-                dataFaltando.append(
-                    {'str_date': data, 'issue': 'GRA-71', 'time': faltante})
-
-    return filtraFeriasTimeZerado(dataFaltando)
+    return planejar_faltantes(
+        anoLancamento, lancados or [], daily,
+        lambda data: not verificarPeriodoInativo(data),
+    )
 
 
 def getHorasDemandaLancadoData():

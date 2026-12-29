@@ -24,6 +24,10 @@ class LoteHoras:
                 )
             """)
             banco.execute("BEGIN IMMEDIATE")
+            proxima_ordem = banco.execute("""
+                SELECT COALESCE(MAX(ordem) + 1, 0) FROM lancamentos
+                WHERE url = ? AND usuario = ? AND ano = ? AND modo = ?
+            """, self.chave).fetchone()[0]
             consulta = """
                 SELECT ordem, demanda, data, segundos, estado FROM lancamentos
                 WHERE url = ? AND usuario = ? AND ano = ? AND modo = ?
@@ -33,17 +37,19 @@ class LoteHoras:
                 "INSERT OR IGNORE INTO lotes VALUES (?, ?, ?, ?)", self.chave
             ).rowcount
             if not reutilizar and not criado:
-                banco.execute("DELETE FROM lancamentos WHERE url = ? AND usuario = ? AND ano = ? AND modo = ?", self.chave)
-                banco.execute("DELETE FROM lotes WHERE url = ? AND usuario = ? AND ano = ? AND modo = ?", self.chave)
-                banco.execute("INSERT INTO lotes VALUES (?, ?, ?, ?)", self.chave)
+                banco.execute("""
+                    DELETE FROM lancamentos WHERE url = ? AND usuario = ? AND ano = ?
+                    AND modo = ? AND estado = 'novo'
+                """, self.chave)
                 criado = 1
             if criado:
                 registros = list(seed)
+                inicio = proxima_ordem
                 banco.executemany("""
                     INSERT INTO lancamentos (url, usuario, ano, modo, ordem, demanda, data, segundos, estado)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
-                    (*self.chave, ordem, str(item["issue"]), item["str_date"], segundos, "enviado")
+                    (*self.chave, inicio + ordem, str(item["issue"]), item["str_date"], segundos, "enviado")
                     for ordem, item in enumerate(registros)
                     if (segundos := int(item["time"]) // 60 * 60) > 0
                 ))
@@ -52,7 +58,7 @@ class LoteHoras:
                     INSERT INTO lancamentos (url, usuario, ano, modo, ordem, demanda, data, segundos)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
-                    (*self.chave, ordem + deslocamento, str(item["issue"]), item["str_date"], segundos)
+                    (*self.chave, inicio + ordem + deslocamento, str(item["issue"]), item["str_date"], segundos)
                     for ordem, item in enumerate(gerar())
                     if (segundos := int(item["time"]) // 60 * 60) > 0
                 ))
@@ -68,14 +74,64 @@ class LoteHoras:
             except sqlite3.OperationalError:
                 return False
 
-    def historico(self):
+    def recalcular_pendentes(self, gerar_planos):
+        """Recalcula os três modos juntos, preservando enviados e incertos."""
+        with closing(sqlite3.connect(self.caminho)) as banco, banco:
+            banco.execute("""
+                CREATE TABLE IF NOT EXISTS lotes (
+                    url TEXT, usuario TEXT, ano INTEGER, modo TEXT,
+                    PRIMARY KEY (url, usuario, ano, modo)
+                )
+            """)
+            banco.execute("""
+                CREATE TABLE IF NOT EXISTS lancamentos (
+                    url TEXT, usuario TEXT, ano INTEGER, modo TEXT,
+                    ordem INTEGER, demanda TEXT, data TEXT, segundos INTEGER,
+                    estado TEXT DEFAULT 'novo',
+                    PRIMARY KEY (url, usuario, ano, modo, ordem)
+                )
+            """)
+            banco.execute("BEGIN IMMEDIATE")
+            proximas = dict(banco.execute("""
+                SELECT modo, MAX(ordem) + 1 FROM lancamentos
+                WHERE url = ? AND usuario = ? AND ano = ? GROUP BY modo
+            """, self.chave[:3]).fetchall())
+            banco.execute("""
+                DELETE FROM lancamentos WHERE url = ? AND usuario = ? AND ano = ?
+                AND modo IN ('demanda', 'daily', 'reuniao') AND estado = 'novo'
+            """, self.chave[:3])
+            linhas = banco.execute("""
+                SELECT demanda, data, segundos FROM lancamentos
+                WHERE url = ? AND usuario = ? AND ano = ?
+            """, self.chave[:3]).fetchall()
+            historico = [{"issue": issue, "str_date": data, "time": segundos}
+                         for issue, data, segundos in linhas]
+            planos = gerar_planos(historico)
+            for modo, registros in planos.items():
+                chave = (*self.chave[:3], modo)
+                banco.execute("INSERT OR IGNORE INTO lotes VALUES (?, ?, ?, ?)", chave)
+                ordem = proximas.get(modo, 0)
+                for item in registros:
+                    segundos = int(item["time"]) // 60 * 60
+                    if segundos <= 0:
+                        continue
+                    banco.execute("""
+                        INSERT INTO lancamentos
+                        (url, usuario, ano, modo, ordem, demanda, data, segundos)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """, (*chave, ordem, item["issue"], item["str_date"], segundos))
+                    ordem += 1
+            return {modo: len(registros) for modo, registros in planos.items()}
+
+    def historico(self, ignorar_novos_do_modo=None):
         with closing(sqlite3.connect(self.caminho)) as banco:
             try:
                 linhas = banco.execute("""
                     SELECT demanda, data, segundos FROM lancamentos
                     WHERE url = ? AND usuario = ? AND ano = ?
+                      AND (? IS NULL OR modo != ? OR estado != 'novo')
                     ORDER BY data, ordem
-                """, self.chave[:3]).fetchall()
+                """, (*self.chave[:3], ignorar_novos_do_modo, ignorar_novos_do_modo)).fetchall()
             except sqlite3.OperationalError:
                 return []
         return [

@@ -34,6 +34,15 @@ e o tipo, gere a prévia e confira os itens pendentes. O botão **Enviar
 pendentes** solicita confirmação antes de abrir o Tempo. Itens incertos
 devem ser conferidos no Tempo e reconciliados pelo fluxo de terminal.
 
+Use **Recalcular todos os pendentes** para aplicar a distribuição conjunta
+ao ano selecionado. A operação substitui os itens novos dos três modos e
+preserva enviados e incertos. O cálculo reserva de 5 a 17 minutos para daily,
+com preferência por 7 a 10 minutos. A duração é estável por data e é usada
+na reserva e no lançamento. A daily é omitida quando o saldo não comporta sua duração.
+distribui a demanda por duração e completa o saldo da jornada com reunião
+nas datas com atividade. O limite de planejamento é de 8 horas por dia.
+Se já houver horas acima desse limite no histórico, elas são preservadas.
+
 A aba **Log de execução** mostra as mensagens das operações com horário.
 Use **Limpar log** para limpar a visualização.
 

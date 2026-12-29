@@ -126,6 +126,8 @@ class Aplicativo(tk.Tk):
         ttk.Combobox(opcoes, textvariable=self.modo, state="readonly", width=14,
                      values=("Demanda", "Daily", "Reunião")).pack(side="left", padx=8)
         ttk.Button(opcoes, text="Gerar prévia", command=self.previa_gui).pack(side="left", padx=8)
+        ttk.Button(opcoes, text="Recalcular todos os pendentes",
+                   command=self.recalcular_gui).pack(side="left", padx=8)
         self.resumo = ttk.Label(area, text="Gere a prévia antes de enviar.")
         self.resumo.grid(row=6, column=0, columnspan=2, sticky="w")
         self.prev_tabela = ttk.Treeview(area, columns=("data", "issue", "tempo", "estado"), show="headings")
@@ -231,6 +233,34 @@ class Aplicativo(tk.Tk):
             self.executar_em_uma_tarefa(gerar, lambda resultado: self.exibir_previa(resultado, config, ano, modo))
         except (OSError, ValueError, TypeError) as erro:
             messagebox.showerror("Prévia", str(erro))
+
+    def recalcular_gui(self):
+        if self.executando:
+            return
+        try:
+            config = self.config_salva()
+            ano = int(self.ano.get())
+            if not 2000 <= ano < 2100:
+                raise ValueError("Informe um ano entre 2000 e 2099.")
+            if not messagebox.askyesno(
+                "Recalcular pendentes",
+                f"Substituir os itens novos de demanda, daily e reunião de {ano}? "
+                "Itens enviados e incertos serão preservados."
+            ):
+                return
+            from . import preencher
+            preencher.config = config
+            preencher.anoLancamento = ano
+            self.lote_preview = None
+            self.prev_tabela.delete(*self.prev_tabela.get_children())
+            def concluir(contagens):
+                self.resumo.configure(text="Distribuição recalculada. Gere a prévia do tipo desejado.")
+                messagebox.showinfo("Recalcular", "\n".join(
+                    f"{modo}: {quantidade} novos" for modo, quantidade in contagens.items()
+                ))
+            self.executar_em_uma_tarefa(preencher.recalcular_lotes, concluir)
+        except (OSError, ValueError, TypeError) as erro:
+            messagebox.showerror("Recalcular", str(erro))
 
     def exibir_previa(self, resultado, config, ano, modo):
         lote, linhas = resultado
