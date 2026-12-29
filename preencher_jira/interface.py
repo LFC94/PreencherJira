@@ -4,6 +4,7 @@ import queue
 import sqlite3
 import sys
 import threading
+from contextlib import redirect_stdout, redirect_stderr
 from contextlib import closing
 from pathlib import Path
 import tkinter as tk
@@ -16,6 +17,28 @@ import pandas as pd
 PASTA = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
          else Path(__file__).resolve().parent.parent)
 CONFIG = PASTA / "config.json"
+
+
+class SaidaLog:
+    def __init__(self, mensagens):
+        self.mensagens = mensagens
+        self.pendente = ""
+        self.lock = threading.Lock()
+
+    def write(self, texto):
+        with self.lock:
+            self.pendente += texto
+            while "\n" in self.pendente:
+                linha, self.pendente = self.pendente.split("\n", 1)
+                if linha.strip():
+                    self.mensagens.put((datetime.now(), linha.strip()))
+        return len(texto)
+
+    def flush(self):
+        with self.lock:
+            if self.pendente.strip():
+                self.mensagens.put((datetime.now(), self.pendente.strip()))
+            self.pendente = ""
 
 
 class Aplicativo(tk.Tk):
@@ -31,13 +54,49 @@ class Aplicativo(tk.Tk):
         self.config_tab = ttk.Frame(self.abas, padding=14)
         self.dados_tab = ttk.Frame(self.abas, padding=14)
         self.operacoes_tab = ttk.Frame(self.abas, padding=14)
+        self.log_tab = ttk.Frame(self.abas, padding=14)
         self.abas.add(self.operacoes_tab, text="Busca e lançamentos")
         self.abas.add(self.config_tab, text="Configuração")
         self.abas.add(self.dados_tab, text="Dados")
+        self.abas.add(self.log_tab, text="Log de execução")
+        self.mensagens_log = queue.Queue()
+        self.criar_log()
         self.criar_config()
         self.criar_dados()
         self.criar_operacoes()
         self.carregar_config()
+
+    def criar_log(self):
+        self.log_tab.columnconfigure(0, weight=1)
+        self.log_tab.rowconfigure(1, weight=1)
+        ttk.Button(self.log_tab, text="Limpar log", command=self.limpar_log).grid(
+            row=0, column=0, sticky="e", pady=(0, 8))
+        self.log_texto = tk.Text(self.log_tab, state="disabled", wrap="word")
+        self.log_texto.grid(row=1, column=0, sticky="nsew")
+        barra = ttk.Scrollbar(self.log_tab, command=self.log_texto.yview)
+        barra.grid(row=1, column=1, sticky="ns")
+        self.log_texto.configure(yscrollcommand=barra.set)
+        self.after(150, self.atualizar_log)
+
+    def registrar_log(self, mensagem):
+        self.mensagens_log.put((datetime.now(), mensagem))
+
+    def atualizar_log(self):
+        while True:
+            try:
+                horario, mensagem = self.mensagens_log.get_nowait()
+            except queue.Empty:
+                break
+            self.log_texto.configure(state="normal")
+            self.log_texto.insert("end", f"{horario:%H:%M:%S}  {mensagem}\n")
+            self.log_texto.see("end")
+            self.log_texto.configure(state="disabled")
+        self.after(150, self.atualizar_log)
+
+    def limpar_log(self):
+        self.log_texto.configure(state="normal")
+        self.log_texto.delete("1.0", "end")
+        self.log_texto.configure(state="disabled")
 
     def criar_operacoes(self):
         area = self.operacoes_tab
@@ -87,12 +146,18 @@ class Aplicativo(tk.Tk):
         self.executando = True
         self.enviar_botao.configure(state="disabled")
         self.resumo.configure(text="Operação em andamento…")
+        self.registrar_log("Operação iniciada.")
         resultados = queue.Queue()
         def executar():
+            saida = SaidaLog(self.mensagens_log)
             try:
-                resultados.put((True, tarefa()))
+                with redirect_stdout(saida), redirect_stderr(saida):
+                    resultado = tarefa()
+                resultados.put((True, resultado))
             except Exception as erro:
                 resultados.put((False, str(erro)))
+            finally:
+                saida.flush()
         def verificar():
             try:
                 sucesso, resultado = resultados.get_nowait()
@@ -101,8 +166,10 @@ class Aplicativo(tk.Tk):
                 return
             self.executando = False
             if sucesso:
+                self.registrar_log("Operação concluída.")
                 concluir(resultado)
             else:
+                self.registrar_log(f"Erro: {resultado}")
                 self.resumo.configure(text="Operação interrompida.")
                 messagebox.showerror("Operação", resultado)
         threading.Thread(target=executar, daemon=True).start()

@@ -83,13 +83,13 @@ def consultar_demanda(config, evolutivas, dataInicial, dataFinal, separar=False)
     print("".center(50, "_"))
 
     if separar:
-        exportar_jira_excel(
+        dados = exportar_jira_excel(
             'STATUSPAGE/time_status.csv', 'output.xlsx', config['user']
         )
-        print("Arquivo filtrado gerado em output.xlsx")
+        print(f"Arquivo filtrado gerado em output.xlsx: {dados['Issue Key'].nunique()} demandas")
     else:
-        exportar_jira_excel('STATUSPAGE/time_status.csv', 'jira.xlsx')
-        print("Arquivo completo convertido para jira.xlsx")
+        dados = exportar_jira_excel('STATUSPAGE/time_status.csv', 'jira.xlsx')
+        print(f"Arquivo jira.xlsx gerado: {dados['Issue Key'].nunique()} demandas")
 
 
 def buscarDemanda():

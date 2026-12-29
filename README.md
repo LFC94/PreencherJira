@@ -34,6 +34,9 @@ e o tipo, gere a prévia e confira os itens pendentes. O botão **Enviar
 pendentes** solicita confirmação antes de abrir o Tempo. Itens incertos
 devem ser conferidos no Tempo e reconciliados pelo fluxo de terminal.
 
+A aba **Log de execução** mostra as mensagens das operações com horário.
+Use **Limpar log** para limpar a visualização.
+
 Para gerar novamente o executável no Windows, execute
 `./gerar_executavel.ps1` na raiz do projeto após instalar as dependências
 de desenvolvimento com `pipenv sync --dev`.

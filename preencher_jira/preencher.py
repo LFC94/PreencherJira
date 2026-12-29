@@ -270,6 +270,7 @@ def abrirRegistro(driver, lote, linhas):
             print("O lote foi atualizado por outra execução. Abra o envio novamente.")
             return
         lote.atualizar(ordem, 'incerto', 'enviado')
+        print(f"{demanda} | {data} | {horas} | enviado")
 
 
 def preencher(driver, demanda, hora, data, iniciar_envio):
