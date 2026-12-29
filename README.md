@@ -30,8 +30,10 @@ A interface permite consultar até 10.000 linhas por arquivo.
 
 Na aba **Busca e lançamentos**, informe as evolutivas e datas para buscar
 demandas. Salve a configuração antes da busca. Para lançar, escolha o ano
-e o tipo, gere a prévia e confira os itens pendentes. O botão **Enviar
-pendentes** solicita confirmação antes de abrir o Tempo. Itens incertos
+e o tipo. O lote salvo no SQLite aparece automaticamente. Se ainda não houver
+lote, use **Gerar prévia**. Marque os itens novos na coluna **Enviar** ou use
+**Marcar todos**. O botão **Enviar pendentes** solicita confirmação e envia
+somente os itens marcados. Itens incertos
 devem ser conferidos no Tempo e reconciliados pelo fluxo de terminal.
 
 Use **Recalcular todos os pendentes** para aplicar a distribuição conjunta
@@ -56,6 +58,13 @@ existente de demanda, data e duração é reconhecida durante a importação.
 A ordem de lançamento por data é daily, demanda e reunião. A reunião
 completa apenas o saldo da meta diária. O envio solicita a conclusão dos
 itens prioritários pendentes na mesma data.
+
+Para usar as folhas de ponto, coloque os PDFs em `pontos/` ao lado do
+executável. Ao gerar uma nova prévia ou recalcular os pendentes, o programa
+lê automaticamente a coluna **Horas Trabalhadas** de todos os PDFs.
+Datas sem horas registradas ficam fora do planejamento. Folhas com valores
+conflitantes para a mesma data interrompem o cálculo para conferência.
+Sem PDFs, a meta variável configurada continua sendo usada.
 
 Após gerar uma prévia, use **Horas por demanda** ou **Horas por dia** para
 consultar os totais do histórico SQLite de todos os modos e estados do ano.

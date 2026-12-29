@@ -19,6 +19,7 @@ from .versao import IDENTIFICACAO
 PASTA = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
          else Path(__file__).resolve().parent.parent)
 CONFIG = PASTA / "config.json"
+MODOS = {"Demanda": "demanda", "Daily": "daily", "Reunião": "reuniao"}
 
 
 def cor_horas(segundos):
@@ -142,15 +143,19 @@ class Aplicativo(tk.Tk):
         ttk.Label(opcoes, text="Ano").pack(side="left")
         ttk.Entry(opcoes, textvariable=self.ano, width=8).pack(side="left", padx=8)
         ttk.Combobox(opcoes, textvariable=self.modo, state="readonly", width=14,
-                     values=("Demanda", "Daily", "Reunião")).pack(side="left", padx=8)
+                     values=tuple(MODOS)).pack(side="left", padx=8)
         ttk.Button(opcoes, text="Gerar prévia", command=self.previa_gui).pack(side="left", padx=8)
         ttk.Button(opcoes, text="Recalcular todos os pendentes",
                    command=self.recalcular_gui).pack(side="left", padx=8)
-        self.resumo = ttk.Label(area, text="Gere a prévia antes de enviar.")
+        self.resumo = ttk.Label(area, text="Selecione o tipo e o ano.")
         self.resumo.grid(row=6, column=0, columnspan=2, sticky="w")
-        self.prev_tabela = ttk.Treeview(area, columns=("data", "issue", "tempo", "estado"), show="headings")
-        for coluna, titulo in (("data", "Data"), ("issue", "Demanda"), ("tempo", "Duração"), ("estado", "Estado")):
+        self.prev_tabela = ttk.Treeview(area, columns=("marcado", "data", "issue", "tempo", "estado"),
+                                        show="headings")
+        for coluna, titulo in (("marcado", "Enviar"), ("data", "Data"), ("issue", "Demanda"),
+                              ("tempo", "Duração"), ("estado", "Estado")):
             self.prev_tabela.heading(coluna, text=titulo)
+        self.prev_tabela.column("marcado", width=60, minwidth=55, stretch=False, anchor="center")
+        self.prev_tabela.bind("<Button-1>", self.clicar_marcacao)
         self.prev_tabela.grid(row=7, column=0, sticky="nsew")
         barra = ttk.Scrollbar(area, command=self.prev_tabela.yview)
         barra.grid(row=7, column=1, sticky="ns")
@@ -163,16 +168,104 @@ class Aplicativo(tk.Tk):
         self.ver_dia = ttk.Button(acoes, text="Horas por dia",
                                   command=lambda: self.resumo_horas("dia"), state="disabled")
         self.ver_dia.pack(side="left", padx=3)
+        self.marcar_todos = tk.BooleanVar(value=False)
+        self.checkbox_todos = ttk.Checkbutton(acoes, text="Marcar todos", variable=self.marcar_todos,
+                                              command=self.alternar_todos, state="disabled")
+        self.checkbox_todos.pack(side="left", padx=8)
         self.enviar_botao = ttk.Button(acoes, text="Enviar pendentes", command=self.enviar_gui, state="disabled")
         self.enviar_botao.pack(side="right")
         self.lote_preview = None
         self.executando = False
+        self.selecionados = set()
+        self._marcados_exibidos = set()
+        self._carga_agendada = None
+        self.ano.trace_add("write", self.agendar_carga)
+        self.modo.trace_add("write", self.agendar_carga)
+        self.after_idle(self.carregar_salvo)
+
+    def limpar_previa(self):
+        self.lote_preview = None
+        self.selecionados.clear()
+        self._marcados_exibidos.clear()
+        self.marcar_todos.set(False)
+        self.prev_tabela.delete(*self.prev_tabela.get_children())
+        for botao in (self.enviar_botao, self.checkbox_todos, self.ver_demanda, self.ver_dia):
+            botao.configure(state="disabled")
+
+    def agendar_carga(self, *_):
+        self.limpar_previa()
+        self.resumo.configure(text="Carregando lançamentos salvos…")
+        if self._carga_agendada is not None:
+            self.after_cancel(self._carga_agendada)
+        self._carga_agendada = self.after(300, self.carregar_salvo)
+
+    def carregar_salvo(self):
+        self._carga_agendada = None
+        if self.executando:
+            self._carga_agendada = self.after(500, self.carregar_salvo)
+            return
+        self.limpar_previa()
+        try:
+            ano = int(self.ano.get())
+            if not 2000 <= ano < 2100:
+                raise ValueError("Informe um ano entre 2000 e 2099.")
+            config = self.config_salva()
+            modo = self.modo.get()
+            from .lote_horas import LoteHoras
+            lote = LoteHoras(config["url"], config["user"], ano, MODOS[modo],
+                             caminho=PASTA / "lancamentos.sqlite3")
+            linhas = lote.consultar()
+            if linhas is None:
+                self.resumo.configure(text=f"{modo} · {ano} · Nenhum lote salvo. Gere a prévia para criar.")
+                return
+            self.exibir_previa((lote, linhas), config, ano, modo)
+        except (OSError, ValueError, sqlite3.Error) as erro:
+            self.resumo.configure(text=f"Não foi possível carregar: {erro}")
+
+    def clicar_marcacao(self, evento):
+        if self.executando or self.prev_tabela.identify_region(evento.x, evento.y) != "cell":
+            return
+        if self.prev_tabela.identify_column(evento.x) != "#1":
+            return
+        item = self.prev_tabela.identify_row(evento.y)
+        if not item or not self.lote_preview:
+            return
+        ordem = int(item)
+        if not any(linha[0] == ordem and linha[-1] == "novo" for linha in self.lote_preview[1]):
+            return
+        if ordem in self.selecionados:
+            self.selecionados.remove(ordem)
+        else:
+            self.selecionados.add(ordem)
+        self.atualizar_selecao()
+        return "break"
+
+    def alternar_todos(self):
+        if not self.lote_preview or self.executando:
+            return
+        self.selecionados = ({linha[0] for linha in self.lote_preview[1] if linha[-1] == "novo"}
+                             if self.marcar_todos.get() else set())
+        self.atualizar_selecao()
+
+    def atualizar_selecao(self):
+        if not self.lote_preview:
+            return
+        linhas = self.lote_preview[1]
+        novos = {linha[0] for linha in linhas if linha[-1] == "novo"}
+        for ordem in self._marcados_exibidos ^ self.selecionados:
+            self.prev_tabela.set(str(ordem), "marcado", "[x]" if ordem in self.selecionados else "[ ]")
+        self._marcados_exibidos = set(self.selecionados)
+        self.marcar_todos.set(bool(novos) and self.selecionados == novos)
+        self.checkbox_todos.configure(state="normal" if novos else "disabled")
+        pode_enviar = bool(self.selecionados) and not any(linha[-1] == "incerto" for linha in linhas)
+        self.enviar_botao.configure(state="normal" if pode_enviar else "disabled")
 
     def executar_em_uma_tarefa(self, tarefa, concluir):
         if self.executando:
             return
         self.executando = True
         self.enviar_botao.configure(state="disabled")
+        self.checkbox_todos.configure(state="disabled")
         self.resumo.configure(text="Operação em andamento…")
         self.registrar_log("Operação iniciada.")
         resultados = queue.Queue()
@@ -200,6 +293,7 @@ class Aplicativo(tk.Tk):
                 self.registrar_log(f"Erro: {resultado}")
                 self.resumo.configure(text="Operação interrompida.")
                 messagebox.showerror("Operação", resultado)
+                self.carregar_salvo()
         threading.Thread(target=executar, daemon=True).start()
         self.after(150, verificar)
 
@@ -280,7 +374,7 @@ class Aplicativo(tk.Tk):
             self.lote_preview = None
             self.prev_tabela.delete(*self.prev_tabela.get_children())
             def concluir(contagens):
-                self.resumo.configure(text="Distribuição recalculada. Gere a prévia do tipo desejado.")
+                self.carregar_salvo()
                 messagebox.showinfo("Recalcular", "\n".join(
                     f"{modo}: {quantidade} novos" for modo, quantidade in contagens.items()
                 ))
@@ -289,23 +383,27 @@ class Aplicativo(tk.Tk):
             messagebox.showerror("Recalcular", str(erro))
 
     def exibir_previa(self, resultado, config, ano, modo):
+        if self.modo.get() != modo or self.ano.get() != str(ano):
+            self.carregar_salvo()
+            return
         lote, linhas = resultado
+        self.selecionados.clear()
+        self._marcados_exibidos.clear()
         self.lote_preview = (lote, linhas, config, ano, modo)
         self.ver_demanda.configure(state="normal")
         self.ver_dia.configure(state="normal")
         self.prev_tabela.delete(*self.prev_tabela.get_children())
         total = 0
-        for _, issue, data, segundos, estado in linhas:
+        for ordem, issue, data, segundos, estado in linhas:
             horas, minutos = divmod(segundos // 60, 60)
-            self.prev_tabela.insert("", "end", values=(data, issue, f"{horas}h {minutos}m", estado))
+            self.prev_tabela.insert("", "end", iid=str(ordem),
+                                    values=("[ ]" if estado == "novo" else "—", data, issue,
+                                            f"{horas}h {minutos}m", estado))
             if estado == "novo":
                 total += segundos
         horas, minutos = divmod(total // 60, 60)
         self.resumo.configure(text=f"{modo} · {ano} · Pendentes {horas}h {minutos}m")
-        habilitado = any(linha[-1] == "novo" for linha in linhas) and not any(
-            linha[-1] == "incerto" for linha in linhas
-        )
-        self.enviar_botao.configure(state="normal" if habilitado else "disabled")
+        self.atualizar_selecao()
         if any(linha[-1] == "incerto" for linha in linhas):
             self.resumo.configure(text="Há itens incertos. Confira o Tempo e reconcilie o lote no terminal.")
 
@@ -358,19 +456,22 @@ class Aplicativo(tk.Tk):
                      padx=6, pady=3).pack(side="left", padx=2)
 
     def enviar_gui(self):
-        if self.executando or not self.lote_preview:
+        if self.executando or not self.lote_preview or not self.selecionados:
             return
         lote, linhas, config, ano, modo = self.lote_preview
-        if not messagebox.askyesno("Confirmar envio", f"Enviar os itens novos de {modo} ({ano}) ao Tempo?"):
+        escolhidas = [linha for linha in linhas if linha[0] in self.selecionados and linha[-1] == "novo"]
+        if not escolhidas or any(linha[-1] == "incerto" for linha in linhas):
+            return
+        if not messagebox.askyesno("Confirmar envio",
+                                   f"Enviar {len(escolhidas)} item(ns) selecionado(s) de {modo} ({ano}) ao Tempo?"):
             return
         from . import preencher
         preencher.config = config
         preencher.anoLancamento = ano
-        self.lote_preview = None
         def concluir(_):
-            self.resumo.configure(text="Envio concluído. Gere uma nova prévia para consultar o estado.")
+            self.carregar_salvo()
             messagebox.showinfo("Envio", "Envio concluído.")
-        self.executar_em_uma_tarefa(lambda: preencher.enviar_lote(lote, linhas), concluir)
+        self.executar_em_uma_tarefa(lambda: preencher.enviar_lote(lote, escolhidas), concluir)
 
     def criar_config(self):
         area = self.config_tab
@@ -441,6 +542,7 @@ class Aplicativo(tk.Tk):
                 raise ValueError("Preencha URL, usuário e senha.")
             CONFIG.write_text(json.dumps(dados, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             self.configuracao = dados
+            self.carregar_salvo()
             messagebox.showinfo("Configuração", "config.json salvo.")
         except (OSError, ValueError) as erro:
             messagebox.showerror("Configuração", str(erro))
@@ -523,6 +625,7 @@ class Aplicativo(tk.Tk):
         barra.grid(row=0, column=0, sticky="ew", pady=(0, 10))
         ttk.Button(barra, text="Abrir arquivo", command=self.escolher_arquivo).pack(side="left", padx=3)
         ttk.Button(barra, text="Importar horas lançadas", command=self.importar_lancado_gui).pack(side="left", padx=3)
+        ttk.Button(barra, text="Pontos", command=self.exibir_pontos).pack(side="left", padx=3)
         for nome in ("jira.xlsx", "lancado.xlsx", "lancamentos.sqlite3"):
             ttk.Button(barra, text=nome, command=lambda n=nome: self.abrir_dados(PASTA / n)).pack(side="left", padx=3)
         self.tabela = ttk.Treeview(area, show="headings")
@@ -586,17 +689,44 @@ class Aplicativo(tk.Tk):
                 dados = pd.read_csv(caminho)
             else:
                 dados = pd.read_excel(caminho, engine="openpyxl")
-            self.tabela.delete(*self.tabela.get_children())
-            colunas = [str(i) for i in range(len(dados.columns))]
-            self.tabela.configure(columns=colunas)
-            for identificador, nome in zip(colunas, dados.columns):
-                self.tabela.heading(identificador, text=str(nome))
-                self.tabela.column(identificador, width=150, minwidth=70, stretch=False)
-            for linha in dados.head(10000).itertuples(index=False, name=None):
-                self.tabela.insert("", "end", values=["" if pd.isna(v) else str(v) for v in linha])
-            self.status.configure(text=f"{caminho.name} · {min(len(dados), 10000)} de {len(dados)} registros")
+            self.mostrar_dados(dados, caminho.name)
         except Exception as erro:
             messagebox.showerror("Leitura de dados", str(erro))
+
+    def mostrar_dados(self, dados, nome):
+        self.tabela.delete(*self.tabela.get_children())
+        colunas = [str(i) for i in range(len(dados.columns))]
+        self.tabela.configure(columns=colunas)
+        for identificador, titulo in zip(colunas, dados.columns):
+            self.tabela.heading(identificador, text=str(titulo))
+            self.tabela.column(identificador, width=125, minwidth=70, stretch=False)
+        for linha in dados.head(10000).itertuples(index=False, name=None):
+            self.tabela.insert("", "end", values=["" if pd.isna(v) else str(v) for v in linha])
+        self.status.configure(text=f"{nome} · {min(len(dados), 10000)} de {len(dados)} registros")
+
+    def exibir_pontos(self):
+        from .pontos import ler_pontos
+
+        try:
+            registros = ler_pontos(PASTA / "pontos")
+            if registros is None:
+                raise ValueError("Nenhum PDF encontrado na pasta pontos.")
+            linhas = []
+            for item in registros:
+                batidas = item["batidas"]
+                horarios = (batidas + [""] * 4)[:4]
+                horas, minutos = divmod(item["segundos"] // 60, 60)
+                linhas.append({
+                    "Data": item["data"].strftime("%d/%m/%Y"),
+                    "Entrada 1": horarios[0], "Saída 1": horarios[1],
+                    "Entrada 2": horarios[2], "Saída 2": horarios[3],
+                    "Batidas adicionais": ", ".join(batidas[4:]),
+                    "Total do dia": f"{horas:02d}:{minutos:02d}",
+                    "Ajustado": "Sim" if item["ajustado"] else "",
+                })
+            self.mostrar_dados(pd.DataFrame(linhas), "Folhas de ponto")
+        except Exception as erro:
+            messagebox.showerror("Folhas de ponto", str(erro))
 
 
 if __name__ == "__main__":

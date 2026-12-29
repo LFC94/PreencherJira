@@ -74,6 +74,31 @@ class LoteHoras:
             except sqlite3.OperationalError:
                 return False
 
+    def consultar(self):
+        """Lê o lote salvo sem criar ou alterar registros."""
+        from pathlib import Path
+
+        caminho = Path(self.caminho)
+        if not caminho.is_file():
+            return None
+        with closing(sqlite3.connect(caminho.resolve().as_uri() + "?mode=ro", uri=True)) as banco:
+            try:
+                existe = banco.execute(
+                    "SELECT 1 FROM lotes WHERE url = ? AND usuario = ? AND ano = ? AND modo = ?",
+                    self.chave,
+                ).fetchone()
+                if not existe:
+                    return None
+                return banco.execute("""
+                    SELECT ordem, demanda, data, segundos, estado FROM lancamentos
+                    WHERE url = ? AND usuario = ? AND ano = ? AND modo = ?
+                    ORDER BY ordem
+                """, self.chave).fetchall()
+            except sqlite3.OperationalError as erro:
+                if "no such table" in str(erro):
+                    return None
+                raise
+
     def bloqueios_prioridade(self, linhas):
         prioridade = {"daily": 0, "demanda": 1, "reuniao": 2}
         modo = self.chave[3]

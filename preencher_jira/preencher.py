@@ -7,7 +7,7 @@ import warnings
 from datetime import datetime, timedelta
 
 import pandas as pd
-from selenium import webdriver
+from selenium.webdriver.chrome.webdriver import WebDriver as ChromeDriver
 from selenium.common.exceptions import WebDriverException
 from selenium.webdriver.chrome.service import Service as ChromeService
 from selenium.webdriver.common.by import By
@@ -18,6 +18,7 @@ from webdriver_manager.chrome import ChromeDriverManager
 
 from .lote_horas import LoteHoras
 from .distribuicao import planejar_demandas, planejar_faltantes, tempo_desenvolvimento
+from .pontos import ler_metas_ponto
 from .uteis import confirmacao, menuTelas
 
 config = json.load(open('config.json'))
@@ -95,7 +96,7 @@ def enviar_lote(lote, linhas):
         data, modo = bloqueios[0]
         raise ValueError(f"Envie ou reconcilie {modo} de {data} antes deste lote.")
     service = ChromeService(ChromeDriverManager().install())
-    with webdriver.Chrome(service=service) as driver:
+    with ChromeDriver(service=service) as driver:
         url = config['url'] + "/login.jsp?permissionViolation=true&os_destination=%2Fsecure%2FTempo.jspa&page_caps=&user_role=#/my-work/timesheet"
         driver.get(url)
         driver.find_element(
@@ -125,7 +126,8 @@ def revisarLote(faltante=False, daily=False, excel=False, reutilizar=None):
             importacao.carregar(lambda: [], seed=sementes)
     historico = lote.historico(ignorar_novos_do_modo=modo if not reutilizar else None)
     def gerar():
-        return verificarDiasFaltante(daily, historico) if faltante else abrirExcel(historico)
+        metas = ler_metas_ponto()
+        return verificarDiasFaltante(daily, historico, metas) if faltante else abrirExcel(historico, metas)
     linhas = lote.carregar(gerar, reutilizar=reutilizar)
     for ordem, demanda, data, segundos, estado in linhas:
         horas = "%dh %dm" % hm_from_seconds(segundos)
@@ -197,7 +199,7 @@ def preparar_transicoes(tabela):
     return tabela, fechamento
 
 
-def abrirExcel(historico=None):
+def abrirExcel(historico=None, metas=None):
     tabela, fechamento = preparar_transicoes(ler_excel_jira('jira.xlsx'))
     curtas = {}
     colunas_transicao = {"Author", "From String", "To String"}
@@ -236,20 +238,22 @@ def abrirExcel(historico=None):
                        "desenvolvimento": tempo_desenvolvimento(eventos, data_fechamento)})
 
     lote = LoteHoras(config["url"], config["user"], anoLancamento, "demanda")
-    registros = planejar_demandas(grupos, curtas, historico or [], lote.totais_outros_anos())
-    return [item for item in filtraFeriasTimeZerado(registros)
+    registros = planejar_demandas(grupos, curtas, historico or [], lote.totais_outros_anos(), metas)
+    filtrados = registros if metas is not None else filtraFeriasTimeZerado(registros)
+    return [item for item in filtrados
             if datetime.strptime(item["str_date"], "%d/%b/%Y").year == anoLancamento]
 
 
 def gerar_planos_integrados(historico):
+    metas = ler_metas_ponto()
     # A primeira passagem identifica as datas com atividade.
-    estimativa = abrirExcel(historico)
+    estimativa = abrirExcel(historico, metas)
     datas_ativas = {item["str_date"] for item in historico + estimativa}
-    daily = [item for item in verificarDiasFaltante(True, historico)
+    daily = [item for item in verificarDiasFaltante(True, historico, metas)
              if item["str_date"] in datas_ativas]
-    demanda = abrirExcel(historico + daily)
+    demanda = abrirExcel(historico + daily, metas)
     base = historico + daily + demanda
-    reuniao = [item for item in verificarDiasFaltante(False, base)
+    reuniao = [item for item in verificarDiasFaltante(False, base, metas)
                if item["str_date"] in datas_ativas]
     return {"daily": daily, "demanda": demanda, "reuniao": reuniao}
 
@@ -567,10 +571,10 @@ def verificarPeriodoInativo(str_date):
     return False
 
 
-def verificarDiasFaltante(daily=False, lancados=None):
+def verificarDiasFaltante(daily=False, lancados=None, metas=None):
     return planejar_faltantes(
         anoLancamento, lancados or [], daily,
-        lambda data: not verificarPeriodoInativo(data),
+        lambda data: not verificarPeriodoInativo(data), metas,
     )
 
 

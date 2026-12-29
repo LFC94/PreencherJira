@@ -11,6 +11,7 @@ pandas = "*"
 selenium = "*"
 webdriver-manager = "*"
 inquirerpy = "*"
+pypdf = "*"
 
 [dev-packages]
 pyinstaller = "*"

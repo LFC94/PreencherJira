@@ -38,6 +38,10 @@ def meta_diaria(data):
     return max(410, min(530, minutos)) * 60
 
 
+def meta_para_data(data, metas):
+    return meta_diaria(data) if metas is None else metas.get(data, 0)
+
+
 def tempo_daily(data):
     # A mesma data recebe a mesma duração na reserva e no lançamento.
     sorteio = Random(f"daily:{data}")
@@ -56,7 +60,7 @@ def resumir_historico(historico):
     return totais, issues
 
 
-def planejar_demandas(grupos, revisoes, historico, limites_anteriores=None):
+def planejar_demandas(grupos, revisoes, historico, limites_anteriores=None, metas=None):
     totais, issues = resumir_historico(historico)
     acumulado = defaultdict(int, limites_anteriores or {})
     for item in historico:
@@ -78,9 +82,9 @@ def planejar_demandas(grupos, revisoes, historico, limites_anteriores=None):
         ativos = [item for item in grupos if item["inicio"].date() <= dia <= item["fim"].date()]
         ativos.sort(key=lambda item: (item["duracao"], str(item["issue"])))
         curtas = [issue for issue, inicio in revisoes.items() if inicio.date() == dia]
-        if (ativos or curtas) and dia.weekday() < 5:
+        if (ativos or curtas) and (metas is not None or dia.weekday() < 5):
             reserva = 0 if (data, "GRA-149") in issues else tempo_daily(data)
-            restante = max(0, meta_diaria(data) - totais[data] - reserva)
+            restante = max(0, meta_para_data(data, metas) - totais[data] - reserva)
             cursor = datetime.combine(dia, datetime.min.time()).replace(hour=8)
             fim_expediente = cursor.replace(hour=18)
             for issue in sorted(curtas):
@@ -111,7 +115,7 @@ def planejar_demandas(grupos, revisoes, historico, limites_anteriores=None):
     return resultado
 
 
-def planejar_faltantes(ano, historico, daily, dia_ativo):
+def planejar_faltantes(ano, historico, daily, dia_ativo, metas=None):
     totais, issues = resumir_historico(historico)
     resultado = []
     dia = datetime(ano, 1, 1)
@@ -119,8 +123,9 @@ def planejar_faltantes(ano, historico, daily, dia_ativo):
     issue = "GRA-149" if daily else "GRA-71"
     while dia < fim:
         data = dia.strftime("%d/%b/%Y")
-        if dia.weekday() < 5 and dia_ativo(data) and (data, issue) not in issues:
-            saldo = max(0, meta_diaria(data) - totais[data])
+        dia_permitido = metas.get(data, 0) > 0 if metas is not None else dia.weekday() < 5 and dia_ativo(data)
+        if dia_permitido and (data, issue) not in issues:
+            saldo = max(0, meta_para_data(data, metas) - totais[data])
             if daily:
                 segundos = tempo_daily(data)
                 if saldo < segundos:
