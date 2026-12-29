@@ -27,7 +27,7 @@ def exportar_jira_excel(arquivo_csv, destino="jira.xlsx", usuario=None):
 
     arquivo = arquivo.copy()
     arquivo["Created"] = pd.to_datetime(
-        arquivo["Created"], errors="raise", utc=True
+        arquivo["Created"], errors="raise", utc=True, format="mixed"
     ).dt.tz_convert(None)
     arquivo = arquivo.sort_values("Created", kind="stable").reset_index(drop=True)
     arquivo.to_excel(destino, index=False, engine="openpyxl")
