@@ -40,15 +40,29 @@ preserva enviados e incertos. O cálculo reserva de 5 a 17 minutos para daily,
 com preferência por 7 a 10 minutos. A duração é estável por data e é usada
 na reserva e no lançamento. A daily é omitida quando o saldo não comporta sua duração.
 distribui a demanda por duração e completa o saldo da jornada com reunião
-nas datas com atividade. O limite de planejamento é de 8 horas por dia.
+nas datas com atividade. A meta varia por data entre 6h50 e 8h50,
+com maior frequência em torno de 7h50 e 8h05. A meta fica estável para cada data.
 Se já houver horas acima desse limite no histórico, elas são preservadas.
 
 A aba **Log de execução** mostra as mensagens das operações com horário.
 Use **Limpar log** para limpar a visualização.
 
+A ordem de lançamento por data é daily, demanda e reunião. A reunião
+completa apenas o saldo da meta diária. O envio solicita a conclusão dos
+itens prioritários pendentes na mesma data.
+
+Após gerar uma prévia, use **Horas por demanda** ou **Horas por dia** para
+consultar os totais do histórico SQLite de todos os modos e estados do ano.
+As cores indicam menos de 5h em laranja, de 5h até menos de 6h em amarelo,
+de 6h até 8h15 em verde e acima de 8h15 em azul.
+
 Para gerar novamente o executável no Windows, execute
 `./gerar_executavel.ps1` na raiz do projeto após instalar as dependências
 de desenvolvimento com `pipenv sync --dev`.
+
+A versão exibida no título e no rodapé da janela fica em
+`preencher_jira/versao.py`. Atualize `VERSAO` antes de gerar uma nova
+versão do executável.
 
 ## Pré-requisitos
 
@@ -161,6 +175,15 @@ o horário da primeira e da última ocorrência. Em cada dia, a issue com
 menor intervalo entre abertura e fechamento recebe primeiro o tempo
 disponível. O restante do expediente é completado pela issue mais longa
 que ainda estiver ativa naquele dia.
+
+O cálculo usa apenas linhas com `Field Type = jira` e remove transições
+duplicadas. A primeira transição com `To String = Closed` encerra o uso da
+issue no início daquela data, inclusive se houver eventos posteriores.
+
+O planejamento limita cada demanda a 260 horas acumuladas. Se o histórico
+registrar mais de 260 horas úteis em Desenvolvimento, o limite passa a ser
+o tempo observado nesse status, contado em dias de semana das 8h às 18h.
+O histórico de outros anos também entra no acumulado da demanda.
 
 Se o usuário configurado aparecer uma única vez como `Author` de uma
 issue, com `From String` igual a `Revisão de Código` e `To String` igual

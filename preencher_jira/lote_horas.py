@@ -74,6 +74,22 @@ class LoteHoras:
             except sqlite3.OperationalError:
                 return False
 
+    def bloqueios_prioridade(self, linhas):
+        prioridade = {"daily": 0, "demanda": 1, "reuniao": 2}
+        modo = self.chave[3]
+        if modo not in prioridade:
+            return []
+        datas = {data for _, _, data, _, estado in linhas if estado == "novo"}
+        with closing(sqlite3.connect(self.caminho)) as banco:
+            pendentes = banco.execute("""
+                SELECT modo, data FROM lancamentos
+                WHERE url = ? AND usuario = ? AND ano = ?
+                  AND estado IN ('novo', 'incerto')
+            """, self.chave[:3]).fetchall()
+        return sorted({(data, anterior) for anterior, data in pendentes
+                       if data in datas and anterior in prioridade
+                       and prioridade[anterior] < prioridade[modo]})
+
     def recalcular_pendentes(self, gerar_planos):
         """Recalcula os três modos juntos, preservando enviados e incertos."""
         with closing(sqlite3.connect(self.caminho)) as banco, banco:
@@ -138,6 +154,23 @@ class LoteHoras:
             {"issue": demanda, "str_date": data, "time": segundos}
             for demanda, data, segundos in linhas
         ]
+
+    def totais_outros_anos(self):
+        from pathlib import Path
+
+        if not Path(self.caminho).is_file():
+            return {}
+        with closing(sqlite3.connect(self.caminho)) as banco:
+            try:
+                return dict(banco.execute("""
+                    SELECT demanda, SUM(segundos) FROM lancamentos
+                    WHERE url = ? AND usuario = ? AND ano != ?
+                    GROUP BY demanda
+                """, self.chave[:3]).fetchall())
+            except sqlite3.OperationalError as erro:
+                if "no such table" in str(erro):
+                    return {}
+                raise
 
     def atualizar(self, ordem, anterior, novo):
         with closing(sqlite3.connect(self.caminho)) as banco, banco:

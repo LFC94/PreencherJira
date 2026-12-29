@@ -13,10 +13,27 @@ from datetime import datetime
 
 import pandas as pd
 
+from .versao import VERSAO
+
 
 PASTA = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
          else Path(__file__).resolve().parent.parent)
 CONFIG = PASTA / "config.json"
+
+
+def cor_horas(segundos):
+    if segundos < 5 * 3600:
+        return "laranja"
+    if segundos < 6 * 3600:
+        return "amarelo"
+    if segundos <= 8 * 3600 + 15 * 60:
+        return "verde"
+    return "azul"
+
+
+def horas_formatadas(segundos):
+    horas, minutos = divmod(int(segundos) // 60, 60)
+    return f"{horas}h {minutos:02d}m"
 
 
 class SaidaLog:
@@ -44,13 +61,14 @@ class SaidaLog:
 class Aplicativo(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Preencher Jira")
+        self.title(f"Preencher Jira · v{VERSAO}")
         self.geometry("1050x680")
         self.minsize(760, 480)
         self.configuracao = {}
         self.campos = {}
         self.abas = ttk.Notebook(self)
         self.abas.pack(fill="both", expand=True, padx=12, pady=12)
+        ttk.Label(self, text=f"Versão {VERSAO}", anchor="e").pack(fill="x", padx=14, pady=(0, 8))
         self.config_tab = ttk.Frame(self.abas, padding=14)
         self.dados_tab = ttk.Frame(self.abas, padding=14)
         self.operacoes_tab = ttk.Frame(self.abas, padding=14)
@@ -137,8 +155,16 @@ class Aplicativo(tk.Tk):
         barra = ttk.Scrollbar(area, command=self.prev_tabela.yview)
         barra.grid(row=7, column=1, sticky="ns")
         self.prev_tabela.configure(yscrollcommand=barra.set)
-        self.enviar_botao = ttk.Button(area, text="Enviar pendentes", command=self.enviar_gui, state="disabled")
-        self.enviar_botao.grid(row=8, column=0, columnspan=2, sticky="e", pady=8)
+        acoes = ttk.Frame(area)
+        acoes.grid(row=8, column=0, columnspan=2, sticky="ew", pady=8)
+        self.ver_demanda = ttk.Button(acoes, text="Horas por demanda",
+                                      command=lambda: self.resumo_horas("demanda"), state="disabled")
+        self.ver_demanda.pack(side="left", padx=3)
+        self.ver_dia = ttk.Button(acoes, text="Horas por dia",
+                                  command=lambda: self.resumo_horas("dia"), state="disabled")
+        self.ver_dia.pack(side="left", padx=3)
+        self.enviar_botao = ttk.Button(acoes, text="Enviar pendentes", command=self.enviar_gui, state="disabled")
+        self.enviar_botao.pack(side="right")
         self.lote_preview = None
         self.executando = False
 
@@ -265,6 +291,8 @@ class Aplicativo(tk.Tk):
     def exibir_previa(self, resultado, config, ano, modo):
         lote, linhas = resultado
         self.lote_preview = (lote, linhas, config, ano, modo)
+        self.ver_demanda.configure(state="normal")
+        self.ver_dia.configure(state="normal")
         self.prev_tabela.delete(*self.prev_tabela.get_children())
         total = 0
         for _, issue, data, segundos, estado in linhas:
@@ -280,6 +308,54 @@ class Aplicativo(tk.Tk):
         self.enviar_botao.configure(state="normal" if habilitado else "disabled")
         if any(linha[-1] == "incerto" for linha in linhas):
             self.resumo.configure(text="Há itens incertos. Confira o Tempo e reconcilie o lote no terminal.")
+
+    def resumo_horas(self, agrupamento):
+        if not self.lote_preview or self.executando:
+            return
+        lote, linhas, _, ano, _ = self.lote_preview
+        try:
+            historico = lote.historico()
+        except Exception as erro:
+            messagebox.showerror("Resumo de horas", str(erro))
+            return
+        totais = {}
+        for item in historico:
+            chave = item["issue"] if agrupamento == "demanda" else item["str_date"]
+            totais[chave] = totais.get(chave, 0) + int(item["time"])
+        janela = tk.Toplevel(self)
+        titulo = "Horas por demanda" if agrupamento == "demanda" else "Horas por dia"
+        janela.title(f"{titulo} · {ano}")
+        janela.geometry("620x460")
+        area = ttk.Frame(janela, padding=12)
+        area.pack(fill="both", expand=True)
+        area.columnconfigure(0, weight=1)
+        area.rowconfigure(1, weight=1)
+        ttk.Label(area, text="Totais de todos os modos e estados do histórico do ano.").grid(
+            row=0, column=0, sticky="w", pady=(0, 8))
+        tabela = ttk.Treeview(area, columns=("chave", "tempo"), show="headings")
+        tabela.heading("chave", text="Demanda" if agrupamento == "demanda" else "Data")
+        tabela.heading("tempo", text="Total")
+        tabela.grid(row=1, column=0, sticky="nsew")
+        barra = ttk.Scrollbar(area, command=tabela.yview)
+        barra.grid(row=1, column=1, sticky="ns")
+        tabela.configure(yscrollcommand=barra.set)
+        cores = {"laranja": "#ffcc99", "amarelo": "#fff2a6",
+                 "verde": "#c6efce", "azul": "#bdd7ee"}
+        for nome, cor in cores.items():
+            tabela.tag_configure(nome, background=cor, foreground="#202020")
+        def ordenar(chave):
+            if agrupamento == "dia":
+                return datetime.strptime(chave, "%d/%b/%Y")
+            return chave
+        for chave in sorted(totais, key=ordenar):
+            segundos = totais[chave]
+            tabela.insert("", "end", values=(chave, horas_formatadas(segundos)), tags=(cor_horas(segundos),))
+        legenda = ttk.Frame(area)
+        legenda.grid(row=2, column=0, sticky="w", pady=10)
+        for nome, texto in (("laranja", "< 5h"), ("amarelo", "5h a < 6h"),
+                            ("verde", "6h a 8h15"), ("azul", "> 8h15")):
+            tk.Label(legenda, text=texto, background=cores[nome], foreground="#202020",
+                     padx=6, pady=3).pack(side="left", padx=2)
 
     def enviar_gui(self):
         if self.executando or not self.lote_preview:

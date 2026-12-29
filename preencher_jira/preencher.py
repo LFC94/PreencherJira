@@ -17,7 +17,7 @@ from selenium.webdriver.support.ui import WebDriverWait
 from webdriver_manager.chrome import ChromeDriverManager
 
 from .lote_horas import LoteHoras
-from .distribuicao import planejar_demandas, planejar_faltantes
+from .distribuicao import planejar_demandas, planejar_faltantes, tempo_desenvolvimento
 from .uteis import confirmacao, menuTelas
 
 config = json.load(open('config.json'))
@@ -83,11 +83,17 @@ def abrirJiraLoga(faltante=False, daily=False):
 
     try:
         enviar_lote(lote, linhas)
+    except ValueError as erro:
+        print(erro)
     except WebDriverException as erro:
         print(f"Envio interrompido ({type(erro).__name__}). Abra o lote novamente para retomar.")
 
 
 def enviar_lote(lote, linhas):
+    bloqueios = lote.bloqueios_prioridade(linhas)
+    if bloqueios:
+        data, modo = bloqueios[0]
+        raise ValueError(f"Envie ou reconcilie {modo} de {data} antes deste lote.")
     service = ChromeService(ChromeDriverManager().install())
     with webdriver.Chrome(service=service) as driver:
         url = config['url'] + "/login.jsp?permissionViolation=true&os_destination=%2Fsecure%2FTempo.jspa&page_caps=&user_role=#/my-work/timesheet"
@@ -218,23 +224,34 @@ def abrirExcel(historico=None):
         fim = registros["Created"].max().to_pydatetime()
         if issue in fechamento.index:
             fim = (fechamento.loc[issue] - pd.Timedelta(microseconds=1)).to_pydatetime()
+        eventos = []
+        if "To String" in registros.columns:
+            status = registros
+            if "Field" in status.columns:
+                status = status.loc[status["Field"].astype(str).str.strip().str.casefold().eq("status")]
+            eventos = list(zip(status["Created"].dt.to_pydatetime(), status["To String"]))
+        data_fechamento = fechamento.loc[issue].to_pydatetime() if issue in fechamento.index else None
         grupos.append({"issue": issue, "inicio": inicio, "fim": fim,
-                       "duracao": fim - inicio})
+                       "duracao": fim - inicio,
+                       "desenvolvimento": tempo_desenvolvimento(eventos, data_fechamento)})
 
-    registros = planejar_demandas(grupos, curtas, historico or [])
+    lote = LoteHoras(config["url"], config["user"], anoLancamento, "demanda")
+    registros = planejar_demandas(grupos, curtas, historico or [], lote.totais_outros_anos())
     return [item for item in filtraFeriasTimeZerado(registros)
             if datetime.strptime(item["str_date"], "%d/%b/%Y").year == anoLancamento]
 
 
 def gerar_planos_integrados(historico):
-    demanda = abrirExcel(historico)
-    base = historico + demanda
-    datas_ativas = {item["str_date"] for item in base}
-    daily = [item for item in verificarDiasFaltante(True, base)
+    # A primeira passagem identifica as datas com atividade.
+    estimativa = abrirExcel(historico)
+    datas_ativas = {item["str_date"] for item in historico + estimativa}
+    daily = [item for item in verificarDiasFaltante(True, historico)
              if item["str_date"] in datas_ativas]
-    reuniao = [item for item in verificarDiasFaltante(False, base + daily)
+    demanda = abrirExcel(historico + daily)
+    base = historico + daily + demanda
+    reuniao = [item for item in verificarDiasFaltante(False, base)
                if item["str_date"] in datas_ativas]
-    return {"demanda": demanda, "daily": daily, "reuniao": reuniao}
+    return {"daily": daily, "demanda": demanda, "reuniao": reuniao}
 
 
 def recalcular_lotes():
