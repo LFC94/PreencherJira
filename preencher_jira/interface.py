@@ -13,7 +13,7 @@ from datetime import datetime
 
 import pandas as pd
 
-from .versao import VERSAO
+from .versao import IDENTIFICACAO
 
 
 PASTA = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
@@ -61,14 +61,14 @@ class SaidaLog:
 class Aplicativo(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title(f"Preencher Jira · v{VERSAO}")
+        self.title(f"Preencher Jira · v{IDENTIFICACAO}")
         self.geometry("1050x680")
         self.minsize(760, 480)
         self.configuracao = {}
         self.campos = {}
         self.abas = ttk.Notebook(self)
         self.abas.pack(fill="both", expand=True, padx=12, pady=12)
-        ttk.Label(self, text=f"Versão {VERSAO}", anchor="e").pack(fill="x", padx=14, pady=(0, 8))
+        ttk.Label(self, text=f"Versão {IDENTIFICACAO}", anchor="e").pack(fill="x", padx=14, pady=(0, 8))
         self.config_tab = ttk.Frame(self.abas, padding=14)
         self.dados_tab = ttk.Frame(self.abas, padding=14)
         self.operacoes_tab = ttk.Frame(self.abas, padding=14)
@@ -522,6 +522,7 @@ class Aplicativo(tk.Tk):
         barra = ttk.Frame(area)
         barra.grid(row=0, column=0, sticky="ew", pady=(0, 10))
         ttk.Button(barra, text="Abrir arquivo", command=self.escolher_arquivo).pack(side="left", padx=3)
+        ttk.Button(barra, text="Importar horas lançadas", command=self.importar_lancado_gui).pack(side="left", padx=3)
         for nome in ("jira.xlsx", "lancado.xlsx", "lancamentos.sqlite3"):
             ttk.Button(barra, text=nome, command=lambda n=nome: self.abrir_dados(PASTA / n)).pack(side="left", padx=3)
         self.tabela = ttk.Treeview(area, show="headings")
@@ -541,6 +542,38 @@ class Aplicativo(tk.Tk):
         )
         if caminho:
             self.abrir_dados(Path(caminho))
+
+    def importar_lancado_gui(self):
+        caminho = filedialog.askopenfilename(
+            title="Selecionar planilha de horas lançadas",
+            filetypes=[("Planilhas Excel", "*.xlsx")],
+        )
+        if not caminho:
+            return
+        try:
+            from .importacao import ler_lancado, registros_lancados
+            from .lote_horas import LoteHoras
+
+            config = self.config_salva()
+            registros = registros_lancados(ler_lancado(caminho))
+            if not registros:
+                raise ValueError("A planilha não contém registros.")
+            if not messagebox.askyesno(
+                "Importar horas lançadas",
+                f"Importar {len(registros)} registro(s) como enviados no histórico local?"
+            ):
+                return
+            lote = LoteHoras(config["url"], config["user"], registros[0]["ano"], "importacao")
+            inseridos = lote.importar_historico(registros)
+            self.registrar_log(f"Importação concluída: {inseridos} novos registros.")
+            messagebox.showinfo(
+                "Importação concluída",
+                f"{inseridos} registro(s) importado(s). "
+                f"{len(registros) - inseridos} já constavam no histórico."
+            )
+            self.abrir_dados(PASTA / "lancamentos.sqlite3")
+        except (OSError, ValueError, TypeError, sqlite3.Error) as erro:
+            messagebox.showerror("Importação", str(erro))
 
     def abrir_dados(self, caminho):
         try:

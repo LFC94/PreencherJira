@@ -47,6 +47,12 @@ Se já houver horas acima desse limite no histórico, elas são preservadas.
 A aba **Log de execução** mostra as mensagens das operações com horário.
 Use **Limpar log** para limpar a visualização.
 
+Na aba **Dados**, use **Importar horas lançadas** para selecionar uma
+planilha Excel de qualquer pasta. São necessárias as colunas
+`Questão-chave`, `data de Trabalho` e `Horas`. Os registros são gravados
+como enviados no SQLite da aplicação, por usuário e ano. Uma combinação
+existente de demanda, data e duração é reconhecida durante a importação.
+
 A ordem de lançamento por data é daily, demanda e reunião. A reunião
 completa apenas o saldo da meta diária. O envio solicita a conclusão dos
 itens prioritários pendentes na mesma data.
@@ -60,9 +66,9 @@ Para gerar novamente o executável no Windows, execute
 `./gerar_executavel.ps1` na raiz do projeto após instalar as dependências
 de desenvolvimento com `pipenv sync --dev`.
 
-A versão exibida no título e no rodapé da janela fica em
-`preencher_jira/versao.py`. Atualize `VERSAO` antes de gerar uma nova
-versão do executável.
+A versão exibida no título e no rodapé combina `VERSAO`, definida em
+`preencher_jira/versao.py`, com a data e hora geradas automaticamente
+por `gerar_executavel.ps1` no formato `AAAA.MM.DD.HHMMSS`.
 
 ## Pré-requisitos
 

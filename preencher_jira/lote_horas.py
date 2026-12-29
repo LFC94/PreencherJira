@@ -172,6 +172,42 @@ class LoteHoras:
                     return {}
                 raise
 
+    def importar_historico(self, registros):
+        with closing(sqlite3.connect(self.caminho)) as banco, banco:
+            banco.execute("""
+                CREATE TABLE IF NOT EXISTS lancamentos (
+                    url TEXT, usuario TEXT, ano INTEGER, modo TEXT,
+                    ordem INTEGER, demanda TEXT, data TEXT, segundos INTEGER,
+                    estado TEXT DEFAULT 'novo',
+                    PRIMARY KEY (url, usuario, ano, modo, ordem)
+                )
+            """)
+            banco.execute("BEGIN IMMEDIATE")
+            inseridos = 0
+            for item in registros:
+                chave = (*self.chave[:2], item["ano"])
+                existe = banco.execute("""
+                    SELECT 1 FROM lancamentos WHERE url = ? AND usuario = ? AND ano = ?
+                    AND demanda = ? AND data = ? AND segundos = ?
+                """, (*chave, item["issue"], item["str_date"], item["time"])).fetchone()
+                if existe:
+                    banco.execute("""
+                        UPDATE lancamentos SET estado = 'enviado'
+                        WHERE url = ? AND usuario = ? AND ano = ?
+                        AND demanda = ? AND data = ? AND segundos = ?
+                        AND estado IN ('novo', 'incerto')
+                    """, (*chave, item["issue"], item["str_date"], item["time"]))
+                    continue
+                ordem = banco.execute("""
+                    SELECT COALESCE(MAX(ordem) + 1, 0) FROM lancamentos
+                    WHERE url = ? AND usuario = ? AND ano = ? AND modo = 'importacao'
+                """, chave).fetchone()[0]
+                banco.execute("""
+                    INSERT INTO lancamentos VALUES (?, ?, ?, 'importacao', ?, ?, ?, ?, 'enviado')
+                """, (*chave, ordem, item["issue"], item["str_date"], item["time"]))
+                inseridos += 1
+            return inseridos
+
     def atualizar(self, ordem, anterior, novo):
         with closing(sqlite3.connect(self.caminho)) as banco, banco:
             resultado = banco.execute("""

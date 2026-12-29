@@ -7,3 +7,4 @@ logs/*
 STATUSPAGE/*
 env/
 __pycache__/
+/preencher_jira/_versao_compilacao.py
