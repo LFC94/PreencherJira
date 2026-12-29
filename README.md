@@ -28,6 +28,12 @@ edite os dados do Jira e as demais opções JSON e salve. O arquivo
 `jira.xlsx`, `lancado.xlsx`, o histórico SQLite ou selecione um CSV.
 A interface permite consultar até 10.000 linhas por arquivo.
 
+Na aba **Busca e lançamentos**, informe as evolutivas e datas para buscar
+demandas. Salve a configuração antes da busca. Para lançar, escolha o ano
+e o tipo, gere a prévia e confira os itens pendentes. O botão **Enviar
+pendentes** solicita confirmação antes de abrir o Tempo. Itens incertos
+devem ser conferidos no Tempo e reconciliados pelo fluxo de terminal.
+
 Para gerar novamente o executável no Windows, execute
 `./gerar_executavel.ps1` na raiz do projeto após instalar as dependências
 de desenvolvimento com `pipenv sync --dev`.

@@ -80,6 +80,13 @@ def abrirJiraLoga(faltante=False, daily=False):
     if not confirmacao("A prévia está correta. Iniciar o lançamento?", default=False):
         return
 
+    try:
+        enviar_lote(lote, linhas)
+    except WebDriverException as erro:
+        print(f"Envio interrompido ({type(erro).__name__}). Abra o lote novamente para retomar.")
+
+
+def enviar_lote(lote, linhas):
     service = ChromeService(ChromeDriverManager().install())
     with webdriver.Chrome(service=service) as driver:
         url = config['url'] + "/login.jsp?permissionViolation=true&os_destination=%2Fsecure%2FTempo.jspa&page_caps=&user_role=#/my-work/timesheet"
@@ -89,11 +96,7 @@ def abrirJiraLoga(faltante=False, daily=False):
         driver.find_element(
             By.ID, 'login-form-password').send_keys(config['password'])
         driver.find_element(By.ID, 'login-form-submit').click()
-        try:
-            abrirRegistro(driver, lote, linhas)
-        except WebDriverException as erro:
-            print(
-                f"Envio interrompido ({type(erro).__name__}). Abra o lote novamente para retomar.")
+        abrirRegistro(driver, lote, linhas)
 
 
 def revisarLote(faltante=False, daily=False, excel=False, reutilizar=None):

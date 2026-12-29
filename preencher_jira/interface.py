@@ -1,7 +1,9 @@
 import json
 import os
+import queue
 import sqlite3
 import sys
+import threading
 from contextlib import closing
 from pathlib import Path
 import tkinter as tk
@@ -28,11 +30,174 @@ class Aplicativo(tk.Tk):
         self.abas.pack(fill="both", expand=True, padx=12, pady=12)
         self.config_tab = ttk.Frame(self.abas, padding=14)
         self.dados_tab = ttk.Frame(self.abas, padding=14)
+        self.operacoes_tab = ttk.Frame(self.abas, padding=14)
+        self.abas.add(self.operacoes_tab, text="Busca e lançamentos")
         self.abas.add(self.config_tab, text="Configuração")
         self.abas.add(self.dados_tab, text="Dados")
         self.criar_config()
         self.criar_dados()
+        self.criar_operacoes()
         self.carregar_config()
+
+    def criar_operacoes(self):
+        area = self.operacoes_tab
+        area.columnconfigure(1, weight=1)
+        area.rowconfigure(7, weight=1)
+        hoje = datetime.today()
+        self.evolutivas = tk.StringVar(value="1")
+        self.inicio_busca = tk.StringVar(value=f"{hoje.year}-01-01")
+        self.fim_busca = tk.StringVar(value=hoje.strftime("%Y-%m-%d"))
+        self.ano = tk.StringVar(value=str(hoje.year))
+        self.modo = tk.StringVar(value="Demanda")
+        self.separar = tk.BooleanVar(value=True)
+        for linha, (titulo, variavel) in enumerate((
+            ("Evolutivas (ex. 1, 2)", self.evolutivas),
+            ("Data inicial (AAAA-MM-DD)", self.inicio_busca),
+            ("Data final (AAAA-MM-DD)", self.fim_busca),
+        )):
+            ttk.Label(area, text=titulo).grid(row=linha, column=0, sticky="w", pady=4)
+            ttk.Entry(area, textvariable=variavel).grid(row=linha, column=1, sticky="ew", padx=8)
+        ttk.Checkbutton(area, text="Separar demandas pelo usuário", variable=self.separar).grid(
+            row=3, column=0, sticky="w")
+        ttk.Button(area, text="Buscar demandas", command=self.buscar_gui).grid(row=3, column=1, sticky="e")
+        opcoes = ttk.Frame(area)
+        opcoes.grid(row=4, column=0, columnspan=2, sticky="ew", pady=14)
+        ttk.Label(opcoes, text="Ano").pack(side="left")
+        ttk.Entry(opcoes, textvariable=self.ano, width=8).pack(side="left", padx=8)
+        ttk.Combobox(opcoes, textvariable=self.modo, state="readonly", width=14,
+                     values=("Demanda", "Daily", "Reunião")).pack(side="left", padx=8)
+        ttk.Button(opcoes, text="Gerar prévia", command=self.previa_gui).pack(side="left", padx=8)
+        self.resumo = ttk.Label(area, text="Gere a prévia antes de enviar.")
+        self.resumo.grid(row=6, column=0, columnspan=2, sticky="w")
+        self.prev_tabela = ttk.Treeview(area, columns=("data", "issue", "tempo", "estado"), show="headings")
+        for coluna, titulo in (("data", "Data"), ("issue", "Demanda"), ("tempo", "Duração"), ("estado", "Estado")):
+            self.prev_tabela.heading(coluna, text=titulo)
+        self.prev_tabela.grid(row=7, column=0, sticky="nsew")
+        barra = ttk.Scrollbar(area, command=self.prev_tabela.yview)
+        barra.grid(row=7, column=1, sticky="ns")
+        self.prev_tabela.configure(yscrollcommand=barra.set)
+        self.enviar_botao = ttk.Button(area, text="Enviar pendentes", command=self.enviar_gui, state="disabled")
+        self.enviar_botao.grid(row=8, column=0, columnspan=2, sticky="e", pady=8)
+        self.lote_preview = None
+        self.executando = False
+
+    def executar_em_uma_tarefa(self, tarefa, concluir):
+        if self.executando:
+            return
+        self.executando = True
+        self.enviar_botao.configure(state="disabled")
+        self.resumo.configure(text="Operação em andamento…")
+        resultados = queue.Queue()
+        def executar():
+            try:
+                resultados.put((True, tarefa()))
+            except Exception as erro:
+                resultados.put((False, str(erro)))
+        def verificar():
+            try:
+                sucesso, resultado = resultados.get_nowait()
+            except queue.Empty:
+                self.after(150, verificar)
+                return
+            self.executando = False
+            if sucesso:
+                concluir(resultado)
+            else:
+                self.resumo.configure(text="Operação interrompida.")
+                messagebox.showerror("Operação", resultado)
+        threading.Thread(target=executar, daemon=True).start()
+        self.after(150, verificar)
+
+    def buscar_gui(self):
+        if self.executando:
+            return
+        try:
+            config = self.config_salva()
+            evolutivas, inicio, fim = self.evolutivas.get(), self.inicio_busca.get(), self.fim_busca.get()
+            separar = self.separar.get()
+            from .time_status import consultar_demanda
+            self.lote_preview = None
+            self.executar_em_uma_tarefa(
+                lambda: consultar_demanda(config, evolutivas, inicio, fim, separar),
+                lambda _: self.resumo.configure(text="Busca concluída. Arquivo exportado.")
+            )
+        except (OSError, ValueError) as erro:
+            messagebox.showerror("Busca", str(erro))
+
+    def config_salva(self):
+        dados = json.loads(CONFIG.read_text(encoding="utf-8-sig"))
+        if not all(dados.get(chave) for chave in ("url", "user", "password")):
+            raise ValueError("Salve a configuração do Jira primeiro.")
+        return dados
+
+    def previa_gui(self):
+        if self.executando:
+            return
+        try:
+            config = self.config_salva()
+            ano = int(self.ano.get())
+            if not 2000 <= ano < 2100:
+                raise ValueError("Informe um ano entre 2000 e 2099.")
+            from . import preencher
+            preencher.config = config
+            preencher.anoLancamento = ano
+            if not preencher.periodo_inativo_no_ano(ano) and not messagebox.askyesno(
+                "Períodos inativos", f"Sem período inativo configurado para {ano}. Continuar?"
+            ):
+                return
+            modo = self.modo.get()
+            from .lote_horas import LoteHoras
+            nome_modo = {"Demanda": "demanda", "Daily": "daily", "Reunião": "reuniao"}[modo]
+            lote = LoteHoras(config["url"], config["user"], ano, nome_modo)
+            reutilizar = True
+            if lote.tem_lote():
+                resposta = messagebox.askyesnocancel(
+                    "Lote existente", "Reutilizar o lote salvo? Escolha Não para recalcular a partir de lancado.xlsx."
+                )
+                if resposta is None:
+                    return
+                reutilizar = resposta
+            self.lote_preview = None
+            def gerar():
+                return preencher.revisarLote(faltante=modo != "Demanda", daily=modo == "Daily",
+                                             reutilizar=reutilizar)
+            self.executar_em_uma_tarefa(gerar, lambda resultado: self.exibir_previa(resultado, config, ano, modo))
+        except (OSError, ValueError, TypeError) as erro:
+            messagebox.showerror("Prévia", str(erro))
+
+    def exibir_previa(self, resultado, config, ano, modo):
+        lote, linhas = resultado
+        self.lote_preview = (lote, linhas, config, ano, modo)
+        self.prev_tabela.delete(*self.prev_tabela.get_children())
+        total = 0
+        for _, issue, data, segundos, estado in linhas:
+            horas, minutos = divmod(segundos // 60, 60)
+            self.prev_tabela.insert("", "end", values=(data, issue, f"{horas}h {minutos}m", estado))
+            if estado == "novo":
+                total += segundos
+        horas, minutos = divmod(total // 60, 60)
+        self.resumo.configure(text=f"{modo} · {ano} · Pendentes {horas}h {minutos}m")
+        habilitado = any(linha[-1] == "novo" for linha in linhas) and not any(
+            linha[-1] == "incerto" for linha in linhas
+        )
+        self.enviar_botao.configure(state="normal" if habilitado else "disabled")
+        if any(linha[-1] == "incerto" for linha in linhas):
+            self.resumo.configure(text="Há itens incertos. Confira o Tempo e reconcilie o lote no terminal.")
+
+    def enviar_gui(self):
+        if self.executando or not self.lote_preview:
+            return
+        lote, linhas, config, ano, modo = self.lote_preview
+        if not messagebox.askyesno("Confirmar envio", f"Enviar os itens novos de {modo} ({ano}) ao Tempo?"):
+            return
+        from . import preencher
+        preencher.config = config
+        preencher.anoLancamento = ano
+        self.lote_preview = None
+        def concluir(_):
+            self.resumo.configure(text="Envio concluído. Gere uma nova prévia para consultar o estado.")
+            messagebox.showinfo("Envio", "Envio concluído.")
+        self.executar_em_uma_tarefa(lambda: preencher.enviar_lote(lote, linhas), concluir)
 
     def criar_config(self):
         area = self.config_tab

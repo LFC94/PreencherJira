@@ -34,9 +34,17 @@ def exportar_jira_excel(arquivo_csv, destino="jira.xlsx", usuario=None):
     return arquivo
 
 
-def buscarDemanda():
+def consultar_demanda(config, evolutivas, dataInicial, dataFinal, separar=False):
+    from datetime import date
+
+    inicio, fim = date.fromisoformat(dataInicial), date.fromisoformat(dataFinal)
+    if inicio > fim:
+        raise ValueError("A data final deve ser igual ou posterior à inicial.")
+    evolutivas = [item.strip() for item in evolutivas.split(",") if item.strip()]
+    if not evolutivas or any(not item.isascii() or not item.isdigit() for item in evolutivas):
+        raise ValueError("Informe evolutivas numéricas separadas por vírgula.")
+    equipes = ", ".join(f'"Evolutiva {item}"' for item in dict.fromkeys(evolutivas))
     LOGIN.api = False
-    config = json.load(open('config.json'))
     LOGIN(**{
         "user": config['user'],
         "password": config['password'],
@@ -63,26 +71,16 @@ def buscarDemanda():
 
     print("".center(50, "_"))
     print(" Buscar as demandas ".center(50, "-"))
-    evolutivas = inputText("Quais evolutivas? Separe por vírgula (ex.: 1, 2, 3)")
-    evolutivas = [item.strip() for item in evolutivas.split(",") if item.strip()]
-    if not evolutivas or any(not item.isdigit() for item in evolutivas):
-        raise ValueError("Informe uma ou mais evolutivas numéricas separadas por vírgula")
-    equipes = ", ".join(f'"Evolutiva {item}"' for item in dict.fromkeys(evolutivas))
-    dataInicial = inputText("Data Inicial (Y-M-D 2023-01-01)")
-    dataFinal = inputText("Data Final (Y-M-D 2023-12-31)")
-
     key = {
         "jql": f'"Equipe de atendimento" in ({equipes}) AND created >= {dataInicial} AND created <= {dataFinal} ORDER BY created DESC, updated DESC'}
 
-    status = time_in_status(PROJECT, key, file_reader, pprint=True, is_printable=False,
+    time_in_status(PROJECT, key, file_reader, pprint=True, is_printable=False,
                             output_format="csv", report_folder="STATUSPAGE",
                             login=LOGIN)
 
     print("".center(50, "_"))
     print("".center(50, "_"))
     print("".center(50, "_"))
-
-    separar = confirmacao("Deseja separar as demanda pelo user:")
 
     if separar:
         exportar_jira_excel(
@@ -92,3 +90,13 @@ def buscarDemanda():
     else:
         exportar_jira_excel('STATUSPAGE/time_status.csv', 'jira.xlsx')
         print("Arquivo completo convertido para jira.xlsx")
+
+
+def buscarDemanda():
+    with open("config.json", encoding="utf-8-sig") as arquivo:
+        config = json.load(arquivo)
+    evolutivas = inputText("Quais evolutivas? Separe por vírgula (ex.: 1, 2, 3)")
+    inicio = inputText("Data inicial (AAAA-MM-DD)")
+    fim = inputText("Data final (AAAA-MM-DD)")
+    separar = confirmacao("Deseja separar as demandas pelo usuário?")
+    consultar_demanda(config, evolutivas, inicio, fim, separar)
