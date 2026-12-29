@@ -1,4 +1,4 @@
-VERSAO = "1.1.0"
+VERSAO = "2.0.0"
 
 try:
     from ._versao_compilacao import COMPILACAO

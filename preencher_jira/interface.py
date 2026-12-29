@@ -1,9 +1,12 @@
 import json
 import os
 import queue
+import re
 import sqlite3
 import sys
 import threading
+import unicodedata
+import webbrowser
 from contextlib import redirect_stdout, redirect_stderr
 from contextlib import closing
 from pathlib import Path
@@ -20,6 +23,65 @@ PASTA = (Path(sys.executable).resolve().parent if getattr(sys, "frozen", False)
          else Path(__file__).resolve().parent.parent)
 CONFIG = PASTA / "config.json"
 MODOS = {"Demanda": "demanda", "Daily": "daily", "Reunião": "reuniao"}
+
+
+def coluna_demanda(titulo):
+    texto = unicodedata.normalize("NFKD", str(titulo)).encode("ascii", "ignore").decode().lower()
+    texto = re.sub(r"[^a-z0-9]+", " ", texto).strip()
+    return texto in {"demanda", "issue", "issue key", "key", "chave", "questao chave", "demanda key"}
+
+
+def chave_demanda(valor):
+    chave = str(valor).strip()
+    return chave if re.fullmatch(r"[A-Z][A-Z0-9_]*-[0-9]+", chave) else None
+
+
+def chave_ordenacao(valor):
+    texto = str(valor).strip()
+    if not texto:
+        return (4, "")
+    for formato in ("%d/%m/%Y", "%d/%b/%Y", "%Y-%m-%d", "%Y-%m-%d %H:%M:%S",
+                    "%d/%m/%Y %H:%M:%S"):
+        try:
+            return (0, datetime.strptime(texto, formato))
+        except ValueError:
+            pass
+    duracao = re.fullmatch(r"(\d+)\s*h(?:\s*(\d+)\s*m?)?", texto, re.IGNORECASE)
+    if duracao:
+        return (1, int(duracao[1]) * 60 + int(duracao[2] or 0))
+    horario = re.fullmatch(r"(\d+):(\d{2})(?::(\d{2}))?", texto)
+    if horario:
+        return (1, int(horario[1]) * 60 + int(horario[2]) + int(horario[3] or 0) / 60)
+    try:
+        return (1, float(texto.replace(",", ".")))
+    except ValueError:
+        pass
+    partes = tuple((1, int(p)) if p.isdigit() else (0, p.casefold())
+                   for p in re.split(r"(\d+)", texto) if p)
+    return (2, partes)
+
+
+def habilitar_ordenacao(tabela):
+    """Permite ordenar as linhas pelos cabeçalhos sem alterar os dados de origem."""
+    colunas = tuple(tabela["columns"])
+    titulos = {coluna: tabela.heading(coluna, "text") for coluna in colunas}
+    direcoes = {}
+
+    def ordenar(coluna):
+        descendente = direcoes.get(coluna, False)
+        linhas = sorted(tabela.get_children(""),
+                        key=lambda item: chave_ordenacao(tabela.set(item, coluna)),
+                        reverse=descendente)
+        for posicao, item in enumerate(linhas):
+            tabela.move(item, "", posicao)
+        direcoes.clear()
+        direcoes[coluna] = not descendente
+        for nome in colunas:
+            seta = (" ▼" if descendente else " ▲") if nome == coluna else ""
+            tabela.heading(nome, text=titulos[nome] + seta)
+
+    for coluna in colunas:
+        tabela.heading(coluna, command=lambda c=coluna: ordenar(c))
 
 
 def cor_horas(segundos):
@@ -69,17 +131,18 @@ class Aplicativo(tk.Tk):
         self.campos = {}
         self._cache_pontos = None
         self._pendencias_ponto = []
+        ttk.Label(self, text=f"Versão {IDENTIFICACAO}", anchor="e").pack(
+            side="bottom", fill="x", padx=14, pady=(0, 8))
+        self.log_tab = ttk.LabelFrame(self, text="Log de execução", padding=8)
+        self.log_tab.pack(side="bottom", fill="x", padx=12, pady=(0, 8))
         self.abas = ttk.Notebook(self)
         self.abas.pack(fill="both", expand=True, padx=12, pady=12)
-        ttk.Label(self, text=f"Versão {IDENTIFICACAO}", anchor="e").pack(fill="x", padx=14, pady=(0, 8))
         self.config_tab = ttk.Frame(self.abas, padding=14)
         self.dados_tab = ttk.Frame(self.abas, padding=14)
         self.operacoes_tab = ttk.Frame(self.abas, padding=14)
-        self.log_tab = ttk.Frame(self.abas, padding=14)
         self.abas.add(self.operacoes_tab, text="Busca e lançamentos")
         self.abas.add(self.config_tab, text="Configuração")
         self.abas.add(self.dados_tab, text="Dados")
-        self.abas.add(self.log_tab, text="Log de execução")
         self.mensagens_log = queue.Queue()
         self.criar_log()
         self.criar_config()
@@ -92,7 +155,8 @@ class Aplicativo(tk.Tk):
         self.log_tab.rowconfigure(1, weight=1)
         ttk.Button(self.log_tab, text="Limpar log", command=self.limpar_log).grid(
             row=0, column=0, sticky="e", pady=(0, 8))
-        self.log_texto = tk.Text(self.log_tab, state="disabled", wrap="word")
+        self.log_texto = tk.Text(self.log_tab, state="disabled", wrap="word", height=6)
+        self._links_log = set()
         self.log_texto.grid(row=1, column=0, sticky="nsew")
         barra = ttk.Scrollbar(self.log_tab, command=self.log_texto.yview)
         barra.grid(row=1, column=1, sticky="ns")
@@ -109,7 +173,19 @@ class Aplicativo(tk.Tk):
             except queue.Empty:
                 break
             self.log_texto.configure(state="normal")
-            self.log_texto.insert("end", f"{horario:%H:%M:%S}  {mensagem}\n")
+            texto = f"{horario:%H:%M:%S}  {mensagem}\n"
+            inicio = self.log_texto.index("end-1c")
+            self.log_texto.insert("end", texto)
+            for ocorrencia in re.finditer(r"\b[A-Z][A-Z0-9_]*-[0-9]+\b", texto):
+                chave = ocorrencia[0]
+                tag = f"demanda_{chave}"
+                if chave not in self._links_log:
+                    self._links_log.add(chave)
+                    self.log_texto.tag_configure(tag, foreground="#1565c0", underline=True)
+                    self.log_texto.tag_bind(tag, "<Button-1>", lambda _, c=chave: self.abrir_demanda(c))
+                    self.log_texto.tag_bind(tag, "<Enter>", lambda _: self.log_texto.configure(cursor="hand2"))
+                    self.log_texto.tag_bind(tag, "<Leave>", lambda _: self.log_texto.configure(cursor=""))
+                self.log_texto.tag_add(tag, f"{inicio}+{ocorrencia.start()}c", f"{inicio}+{ocorrencia.end()}c")
             self.log_texto.see("end")
             self.log_texto.configure(state="disabled")
         self.after(150, self.atualizar_log)
@@ -163,8 +239,10 @@ class Aplicativo(tk.Tk):
         for coluna, titulo in (("marcado", "Enviar"), ("data", "Data"), ("issue", "Demanda"),
                               ("tempo", "Duração"), ("estado", "Estado")):
             self.prev_tabela.heading(coluna, text=titulo)
+        habilitar_ordenacao(self.prev_tabela)
         self.prev_tabela.column("marcado", width=60, minwidth=55, stretch=False, anchor="center")
         self.prev_tabela.bind("<Button-1>", self.clicar_marcacao)
+        self.habilitar_links_demanda(self.prev_tabela, {"issue"}, adicionar=True)
         self.prev_tabela.grid(row=7, column=0, sticky="nsew")
         barra = ttk.Scrollbar(area, command=self.prev_tabela.yview)
         barra.grid(row=7, column=1, sticky="ns")
@@ -239,27 +317,32 @@ class Aplicativo(tk.Tk):
         self._pendencias_ponto = []
         self.ver_pendencias.configure(state="disabled")
         try:
-            from .pontos import horas_sem_cobertura, ler_metas_ponto
+            from .pontos import bloqueios_ponto, horas_sem_cobertura, ler_metas_ponto
             pasta = PASTA / "pontos"
             arquivos = sorted(pasta.glob("*.pdf")) if pasta.is_dir() else []
             assinatura = tuple((str(p), p.stat().st_mtime_ns, p.stat().st_size) for p in arquivos)
             if self._cache_pontos is None or self._cache_pontos[0] != assinatura:
                 self._cache_pontos = (assinatura, ler_metas_ponto(pasta))
             metas = self._cache_pontos[1]
-            if metas is None:
-                self.aviso_ponto.configure(text="Nenhuma folha de ponto encontrada.")
-                return
-            self._pendencias_ponto = horas_sem_cobertura(
-                metas, PASTA / "lancamentos.sqlite3", config["url"], config["user"], ano
+            pendencias = horas_sem_cobertura(
+                metas, PASTA / "lancamentos.sqlite3", config["url"], config["user"], ano, config
             )
+            bloqueados = bloqueios_ponto(metas, config, ano)
+            self._pendencias_ponto = sorted(pendencias + bloqueados, key=lambda item: item["data"])
             if self._pendencias_ponto:
-                saldo = sum(item["saldo"] for item in self._pendencias_ponto)
-                self.aviso_ponto.configure(
-                    text=f"Ponto · {len(self._pendencias_ponto)} dia(s) sem cobertura integral · {horas_formatadas(saldo)}"
-                )
                 self.ver_pendencias.configure(state="normal")
+            if metas is None:
+                self.aviso_ponto.configure(text=f"Sem folhas de ponto · {len(bloqueados)} dia(s) bloqueado(s).")
+                return
+            if pendencias:
+                saldo = sum(item["saldo"] for item in pendencias)
+                self.aviso_ponto.configure(
+                    text=f"Ponto · {len(pendencias)} dia(s) sem cobertura integral · {horas_formatadas(saldo)}"
+                )
             else:
-                self.aviso_ponto.configure(text=f"Ponto · Nenhuma hora sem cobertura em {ano}.")
+                self.aviso_ponto.configure(
+                    text=f"Ponto · Nenhuma hora sem cobertura em {ano} · {len(bloqueados)} dia(s) bloqueado(s)."
+                )
         except Exception as erro:
             self.aviso_ponto.configure(text=f"Não foi possível verificar o ponto · {erro}")
 
@@ -268,29 +351,37 @@ class Aplicativo(tk.Tk):
             return
         janela = tk.Toplevel(self)
         janela.title(f"Horas sem cobertura · {self.ano.get()}")
-        janela.geometry("850x440")
+        janela.geometry("1000x480")
         area = ttk.Frame(janela, padding=12)
         area.pack(fill="both", expand=True)
         area.columnconfigure(0, weight=1)
         area.rowconfigure(1, weight=1)
-        ttk.Label(area, text="Saldo entre o ponto e todos os registros locais. Avisos não são enviados ao Tempo.").grid(
+        ttk.Label(area, text="Saldo entre o ponto e os registros locais. Roxo indica dia bloqueado, fora do saldo.").grid(
             row=0, column=0, sticky="w", pady=(0, 8))
-        colunas = ("data", "ponto", "demanda", "daily", "reuniao", "outros", "saldo")
+        colunas = ("data", "ponto", "demanda", "daily", "reuniao", "outros", "saldo", "situacao")
         tabela = ttk.Treeview(area, columns=colunas, show="headings")
-        for coluna, titulo in zip(colunas, ("Data", "Ponto", "Demanda", "Daily", "Reunião", "Outros", "Sem cobertura")):
+        for coluna, titulo in zip(colunas, ("Data", "Ponto", "Demanda", "Daily", "Reunião", "Outros", "Sem cobertura", "Situação / motivo")):
             tabela.heading(coluna, text=titulo)
             tabela.column(coluna, width=115, minwidth=75, anchor="center")
+        tabela.column("situacao", width=190, anchor="w")
+        tabela.tag_configure("bloqueado", background="#e4d5f7", foreground="#35204d")
+        habilitar_ordenacao(tabela)
         tabela.grid(row=1, column=0, sticky="nsew")
         barra = ttk.Scrollbar(area, command=tabela.yview)
         barra.grid(row=1, column=1, sticky="ns")
         tabela.configure(yscrollcommand=barra.set)
         for item in self._pendencias_ponto:
+            if item.get("bloqueado"):
+                tabela.insert("", "end", values=(item["data"].strftime("%d/%m/%Y"),
+                              horas_formatadas(item["ponto"]), "—", "—", "—", "—", "—",
+                              item["bloqueado"]), tags=("bloqueado",))
+                continue
             modos = item["modos"]
             outros = sum(valor for modo, valor in modos.items() if modo not in ("demanda", "daily", "reuniao"))
             valores = (item["ponto"], modos.get("demanda", 0), modos.get("daily", 0),
                        modos.get("reuniao", 0), outros, item["saldo"])
             tabela.insert("", "end", values=(item["data"].strftime("%d/%m/%Y"),
-                          *(horas_formatadas(valor) for valor in valores)))
+                          *(horas_formatadas(valor) for valor in valores), "Sem cobertura"))
 
     def clicar_marcacao(self, evento):
         if self.executando or self.prev_tabela.identify_region(evento.x, evento.y) != "cell":
@@ -309,6 +400,44 @@ class Aplicativo(tk.Tk):
             self.selecionados.add(ordem)
         self.atualizar_selecao()
         return "break"
+
+    def habilitar_links_demanda(self, tabela, colunas, adicionar=False):
+        def obter_chave(evento):
+            if tabela.identify_region(evento.x, evento.y) != "cell":
+                return None
+            coluna = tabela.identify_column(evento.x)
+            linha = tabela.identify_row(evento.y)
+            if not coluna or not linha:
+                return None
+            identificador = tabela.column(coluna, "id")
+            if identificador not in colunas:
+                return None
+            return chave_demanda(tabela.set(linha, identificador))
+
+        def mover(evento):
+            tabela.configure(cursor="hand2" if obter_chave(evento) else "")
+
+        def abrir(evento):
+            chave = obter_chave(evento)
+            if not chave:
+                return
+            self.abrir_demanda(chave)
+            return "break"
+
+        tabela.bind("<Motion>", mover)
+        tabela.bind("<Leave>", lambda _: tabela.configure(cursor=""))
+        tabela.bind("<Button-1>", abrir, add="+" if adicionar else None)
+
+    def abrir_demanda(self, chave):
+        url = str(self.configuracao.get("url", "")).strip().rstrip("/")
+        if not url:
+            messagebox.showerror("Abrir demanda", "Salve a URL do Jira na configuração.")
+            return
+        try:
+            if not webbrowser.open(f"{url}/browse/{chave}"):
+                messagebox.showerror("Abrir demanda", "Não foi possível abrir o navegador.")
+        except webbrowser.Error as erro:
+            messagebox.showerror("Abrir demanda", str(erro))
 
     def alternar_todos(self):
         if not self.lote_preview or self.executando:
@@ -516,6 +645,9 @@ class Aplicativo(tk.Tk):
         tabela = ttk.Treeview(area, columns=("chave", "tempo"), show="headings")
         tabela.heading("chave", text="Demanda" if agrupamento == "demanda" else "Data")
         tabela.heading("tempo", text="Total")
+        habilitar_ordenacao(tabela)
+        if agrupamento == "demanda":
+            self.habilitar_links_demanda(tabela, {"chave"})
         tabela.grid(row=1, column=0, sticky="nsew")
         barra = ttk.Scrollbar(area, command=tabela.yview)
         barra.grid(row=1, column=1, sticky="ns")
@@ -581,6 +713,7 @@ class Aplicativo(tk.Tk):
         ):
             self.periodos.heading(coluna, text=titulo)
             self.periodos.column(coluna, width=largura)
+        habilitar_ordenacao(self.periodos)
         self.periodos.grid(row=0, column=0, sticky="nsew")
         barra = ttk.Scrollbar(painel, orient="vertical", command=self.periodos.yview)
         barra.grid(row=0, column=1, sticky="ns")
@@ -783,6 +916,11 @@ class Aplicativo(tk.Tk):
         for identificador, titulo in zip(colunas, dados.columns):
             self.tabela.heading(identificador, text=str(titulo))
             self.tabela.column(identificador, width=125, minwidth=70, stretch=False)
+        habilitar_ordenacao(self.tabela)
+        self.habilitar_links_demanda(
+            self.tabela, {identificador for identificador, titulo in zip(colunas, dados.columns)
+                          if coluna_demanda(titulo)}
+        )
         for linha in dados.head(10000).itertuples(index=False, name=None):
             self.tabela.insert("", "end", values=["" if pd.isna(v) else str(v) for v in linha])
         self.status.configure(text=f"{nome} · {min(len(dados), 10000)} de {len(dados)} registros")

@@ -19,24 +19,11 @@ from webdriver_manager.chrome import ChromeDriverManager
 from .lote_horas import LoteHoras
 from .distribuicao import planejar_demandas, planejar_faltantes, tempo_desenvolvimento
 from .pontos import ler_metas_ponto
+from .calendario import FERIADOS_FIXOS
 from .uteis import confirmacao, menuTelas
 
 config = json.load(open('config.json'))
 anoLancamento = 2023
-
-# Datas anuais no formato (dia, mês). Inclua aqui feriados fixos do projeto.
-FERIADOS_FIXOS = (
-    (1, 1),    # Ano Novo
-    (21, 4),   # Dia de Tiradentes
-    (1, 5),    # Dia do Trabalho
-    (7, 9),    # Independência do Brasil
-    (12, 10),  # Nossa Senhora Aparecida
-    (2, 11),   # Dia de Finados
-    (15, 11),  # Proclamação da República
-    (20, 11),  # Consciência Negra
-    (25, 12),  # Natal
-)
-
 
 def ler_excel_jira(caminho):
     """Lê exportações do Jira sem exibir o aviso de estilo ausente do arquivo."""

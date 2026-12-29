@@ -47,7 +47,7 @@ def ler_metas_ponto(pasta="pontos"):
     return {item["data"].strftime("%d/%b/%Y"): item["segundos"] for item in registros}
 
 
-def horas_sem_cobertura(metas, caminho_banco, url, usuario, ano):
+def horas_sem_cobertura(metas, caminho_banco, url, usuario, ano, config=None):
     """Compara o ponto com os registros locais de todos os modos, sem alterar o banco."""
     if metas is None:
         return []
@@ -68,10 +68,12 @@ def horas_sem_cobertura(metas, caminho_banco, url, usuario, ano):
         for data, modo, segundos in linhas:
             totais[data][modo] += int(segundos or 0)
 
+    from .calendario import motivo_bloqueio
+
     pendencias = []
     for data, ponto in metas.items():
         dia = datetime.strptime(data, "%d/%b/%Y")
-        if dia.year != ano or ponto <= 0:
+        if dia.year != ano or ponto <= 0 or (config is not None and motivo_bloqueio(dia.date(), config)):
             continue
         modos = totais[data]
         planejado = sum(modos.values())
@@ -79,3 +81,13 @@ def horas_sem_cobertura(metas, caminho_banco, url, usuario, ano):
         if saldo > 0:
             pendencias.append({"data": dia, "ponto": ponto, "modos": dict(modos), "saldo": saldo})
     return sorted(pendencias, key=lambda item: item["data"])
+
+
+def bloqueios_ponto(metas, config, ano):
+    from .calendario import dias_bloqueados
+
+    metas = metas or {}
+    return [{"data": datetime.combine(dia, datetime.min.time()),
+             "ponto": metas.get(dia.strftime("%d/%b/%Y"), 0),
+             "modos": {}, "saldo": 0, "bloqueado": motivo}
+            for dia, motivo in dias_bloqueados(ano, config)]
