@@ -20,6 +20,7 @@ from .lote_horas import LoteHoras
 from .distribuicao import planejar_demandas, planejar_faltantes, tempo_desenvolvimento
 from .pontos import ler_metas_ponto
 from .calendario import FERIADOS_FIXOS
+from .transicoes import esta_fechada, intervalos_ativos
 from .uteis import confirmacao, menuTelas
 
 config = json.load(open('config.json'))
@@ -179,15 +180,32 @@ def preparar_transicoes(tabela):
         if coluna in tabela.columns
     ]
     tabela = tabela.drop_duplicates(subset=colunas_evento).sort_values("Created", kind="stable")
-    fechadas = tabela["To String"].astype(str).str.strip().str.casefold().eq("closed")
-    fechamento = tabela.loc[fechadas].groupby("Issue Key")["Created"].min().dt.normalize()
-    limite = tabela["Issue Key"].map(fechamento)
-    tabela = tabela.loc[limite.isna() | (tabela["Created"] < limite)].copy()
+    status = (tabela.loc[tabela["Field"].astype(str).str.strip().str.casefold().eq("status")]
+              if "Field" in tabela else tabela)
+    finais = status.groupby("Issue Key", sort=False).tail(1)
+    fechadas = finais["To String"].map(esta_fechada)
+    fechamento = finais.loc[fechadas].set_index("Issue Key")["Created"]
     return tabela, fechamento
 
 
 def abrirExcel(historico=None, metas=None):
-    tabela, fechamento = preparar_transicoes(ler_excel_jira('jira.xlsx'))
+    tabela, _ = preparar_transicoes(ler_excel_jira('jira.xlsx'))
+    inicio_periodo = fim_periodo = None
+    if "Início Período" in tabela and "Fim Período" in tabela:
+        inicios = pd.to_datetime(tabela["Início Período"], errors="coerce").dropna()
+        fins = pd.to_datetime(tabela["Fim Período"], errors="coerce").dropna()
+        if not inicios.empty and not fins.empty:
+            inicio_periodo, fim_periodo = inicios.min().to_pydatetime(), fins.max().to_pydatetime()
+    elif "Field" in tabela and "Fim Período" in tabela:
+        marcadores = tabela.loc[tabela["Field"].eq("inicio_periodo")]
+        fins = pd.to_datetime(marcadores["Fim Período"], errors="coerce").dropna()
+        if not marcadores.empty and not fins.empty:
+            inicio_periodo = marcadores["Created"].min().to_pydatetime()
+            fim_periodo = fins.max().to_pydatetime()
+    intervalos_por_issue = {
+        issue: intervalos_ativos(registros, inicio_periodo, fim_periodo)
+        for issue, registros in tabela.groupby("Issue Key")
+    }
     curtas = {}
     colunas_transicao = {"Author", "From String", "To String"}
     if colunas_transicao.issubset(tabela.columns):
@@ -201,40 +219,24 @@ def abrirExcel(historico=None, metas=None):
             & tabela["From String"].astype(str).str.strip().eq("Revisão de Código")
             & tabela["To String"].astype(str).str.strip().eq("Teste")
         )
+        if inicio_periodo is not None:
+            filtro &= tabela["Created"] >= inicio_periodo
+        if fim_periodo is not None:
+            filtro &= tabela["Created"] < fim_periodo
         for _, registro in tabela.loc[filtro].sort_values("Created").iterrows():
-            curtas.setdefault(registro["Issue Key"],
-                              registro["Created"].to_pydatetime())
+            issue = registro["Issue Key"]
+            data = registro["Created"].to_pydatetime()
+            if any(inicio <= data <= fim for inicio, fim, _ in intervalos_por_issue[issue]):
+                curtas.setdefault(issue, data)
 
     grupos = []
-    for issue, registros in tabela.groupby("Issue Key"):
+    for issue, intervalos in intervalos_por_issue.items():
         if issue in curtas:
             continue
-        marcadores = (registros.loc[registros["Field"].astype(str).str.strip().str.casefold().eq("inicio_periodo")]
-                      if "Field" in registros.columns else registros.iloc[0:0])
-        if not marcadores.empty:
-            marcador = marcadores.iloc[0]
-            inicio = marcador["Created"].to_pydatetime()
-            registros = registros.loc[registros["Created"] >= inicio]
-        else:
-            inicio = registros["Created"].min().to_pydatetime()
-        fim = registros["Created"].max().to_pydatetime()
-        if issue in fechamento.index:
-            fim = (fechamento.loc[issue] - pd.Timedelta(microseconds=1)).to_pydatetime()
-        if not marcadores.empty and pd.notna(marcador.get("Fim Período")):
-            limite_periodo = pd.Timestamp(marcador["Fim Período"]) - pd.Timedelta(microseconds=1)
-            fim = min(fim, limite_periodo.to_pydatetime())
-        eventos = []
-        if "To String" in registros.columns:
-            status = registros
-            if "Field" in status.columns:
-                status = status.loc[status["Field"].astype(str).str.strip().str.casefold().eq("status")]
-            eventos = list(zip(status["Created"].dt.to_pydatetime(), status["To String"]))
-            if not marcadores.empty and pd.notna(marcador.get("To String")):
-                eventos.insert(0, (inicio, marcador["To String"]))
-        data_fechamento = fechamento.loc[issue].to_pydatetime() if issue in fechamento.index else None
-        grupos.append({"issue": issue, "inicio": inicio, "fim": fim,
-                       "duracao": fim - inicio,
-                       "desenvolvimento": tempo_desenvolvimento(eventos, data_fechamento)})
+        for inicio, fim, eventos in intervalos:
+            grupos.append({"issue": issue, "inicio": inicio, "fim": fim,
+                           "duracao": fim - inicio,
+                           "desenvolvimento": tempo_desenvolvimento(eventos, fim)})
 
     lote = LoteHoras(config["url"], config["user"], anoLancamento, "demanda")
     registros = planejar_demandas(grupos, curtas, historico or [], lote.totais_outros_anos(), metas)

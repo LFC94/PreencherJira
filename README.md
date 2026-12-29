@@ -35,11 +35,10 @@ Se uma demanda tiver alteração de status no período e já existir antes dele,
 a exportação adiciona uma linha `inicio_periodo` na data inicial.
 O cálculo usa essa referência como início e preserva as transições originais
 na planilha. Demandas já fechadas no início não recebem essa linha.
+Demandas com atividade no período que permanecem abertas ao final recebem
+uma linha `fim_periodo` às 23:59:59 do último dia. Esse fechamento sintético
+permite incluir o último dia no planejamento.
 Com a separação por usuário, essas demandas também são preservadas.
-Para comparar a extração, marque **Testar histórico direto** antes da busca.
-O teste gera `jira_teste.xlsx` e `STATUSPAGE/change_log_teste.csv`,
-preservando `jira.xlsx`. O log informa a duração de cada fluxo. Execute
-a mesma busca com e sem a opção para comparar os tempos.
 Salve a configuração antes da busca. Para lançar, escolha o ano
 e o tipo. O lote salvo no SQLite aparece automaticamente. Se ainda não houver
 lote, use **Gerar prévia**. Marque os itens novos na coluna **Enviar** ou use

@@ -5,6 +5,7 @@ import pandas as pd
 from jiraone import LOGIN, PROJECT, USER, endpoint, file_reader
 from jiraone.module import time_in_status
 
+from .transicoes import esta_fechada
 from .uteis import confirmacao, inputText
 
 
@@ -31,7 +32,7 @@ def adicionar_inicio_periodo(arquivo, inicio, fim):
         anteriores = status.loc[status["Created"] < limite]
         estado = (anteriores.iloc[-1]["To String"] if not anteriores.empty
                   else no_periodo.iloc[0].get("From String"))
-        if pd.notna(estado) and str(estado).strip().casefold() == "closed":
+        if pd.notna(estado) and esta_fechada(estado):
             continue
         linha = {coluna: None for coluna in arquivo.columns}
         linha.update({"Issue Key": grupo.iloc[0]["Issue Key"],
@@ -43,6 +44,35 @@ def adicionar_inicio_periodo(arquivo, inicio, fim):
     if not marcadores:
         return arquivo
     return pd.concat([pd.DataFrame(marcadores), arquivo], ignore_index=True)
+
+
+def adicionar_fim_periodo(arquivo, inicio, fim):
+    """Marca o fim do período quando a demanda ainda estava aberta nessa data."""
+    if not {"Issue Key", "Created", "Field Type", "Field", "To String"}.issubset(arquivo.columns):
+        return arquivo
+    limite = pd.Timestamp(inicio)
+    fim_exclusivo = pd.Timestamp(fim) + pd.Timedelta(days=1)
+    marcadores = []
+    for _, grupo in arquivo.groupby("Issue Key", sort=False):
+        grupo = grupo.sort_values("Created", kind="stable")
+        campos = grupo["Field"].astype(str).str.strip().str.casefold()
+        tipos = grupo["Field Type"].astype(str).str.strip().str.casefold()
+        if campos.eq("fim_periodo").any():
+            continue
+        status = grupo.loc[campos.eq("status") & tipos.eq("jira")]
+        no_periodo = status.loc[(status["Created"] >= limite) & (
+            status["Created"] < fim_exclusivo)]
+        if no_periodo.empty or esta_fechada(no_periodo.iloc[-1]["To String"]):
+            continue
+        ultimo = no_periodo.iloc[-1]
+        linha = {coluna: None for coluna in arquivo.columns}
+        linha.update({"Issue Key": ultimo["Issue Key"], "Summary": ultimo.get("Summary"),
+                      "Author": "Sistema (fim do período)", "Created": fim_exclusivo - pd.Timedelta(seconds=1),
+                      "Field Type": "jira", "Field": "fim_periodo", "To String": "Closed"})
+        marcadores.append(linha)
+    if not marcadores:
+        return arquivo
+    return pd.concat([arquivo, pd.DataFrame(marcadores)], ignore_index=True)
 
 
 def exportar_jira_excel(arquivo_csv, destino="jira.xlsx", usuario=None, periodo=None):
@@ -69,6 +99,10 @@ def exportar_jira_excel(arquivo_csv, destino="jira.xlsx", usuario=None, periodo=
     ).dt.tz_convert(None)
     if periodo is not None:
         arquivo = adicionar_inicio_periodo(arquivo, *periodo)
+        arquivo = adicionar_fim_periodo(arquivo, *periodo)
+        arquivo["Início Período"] = pd.Timestamp(periodo[0])
+        arquivo["Fim Período"] = pd.Timestamp(
+            periodo[1]) + pd.Timedelta(days=1)
     arquivo = arquivo.sort_values(
         "Created", kind="stable").reset_index(drop=True)
     arquivo.to_excel(destino, index=False, engine="openpyxl")
@@ -76,7 +110,7 @@ def exportar_jira_excel(arquivo_csv, destino="jira.xlsx", usuario=None, periodo=
 
 
 def consultar_demanda(config, evolutivas, dataInicial, dataFinal, separar=False,
-                      substituir_jira=False, testar_direto=False):
+                      substituir_jira=False):
     import shutil
     import tempfile
     from datetime import date, timedelta
@@ -131,19 +165,7 @@ def consultar_demanda(config, evolutivas, dataInicial, dataFinal, separar=False,
     fim_exclusivo = (fim + timedelta(days=1)).isoformat()
     periodo = f'created < "{fim_exclusivo}" AND updated >= "{dataInicial}"  AND updated < "{fim_exclusivo}"'
     key = {"jql": f'{filtro_origem} AND {periodo} ORDER BY created DESC, updated DESC'}
-
-    if testar_direto:
-        from time import perf_counter
-
-        inicio_teste = perf_counter()
-        PROJECT.change_log(folder="STATUSPAGE", file="change_log_teste.csv",
-                           jql=key["jql"], field_name="status", show_output=False,
-                           fix=True, allow_cp=False)
-        dados = exportar_jira_excel(
-            "STATUSPAGE/change_log_teste.csv", "jira_teste.xlsx", periodo=(inicio, fim))
-        print(f"Teste direto concluído em {perf_counter() - inicio_teste:.1f}s. "
-              f"jira_teste.xlsx: {dados['Issue Key'].nunique()} demandas.")
-        return
+    print(f"consulta: {key.get("jql")}")
 
     from time import perf_counter
 
@@ -158,28 +180,22 @@ def consultar_demanda(config, evolutivas, dataInicial, dataFinal, separar=False,
     print("".center(50, "_"))
     print("".center(50, "_"))
 
-    if separar:
-        dados = exportar_jira_excel(
-            'STATUSPAGE/time_status.csv', 'output.xlsx', periodo=(inicio, fim)
-        )
-        print(
-            f"Arquivo filtrado gerado em output.xlsx: {dados['Issue Key'].nunique()} demandas")
-        if substituir_jira:
-            destino = Path("jira.xlsx")
-            # A troca ocorre somente após a exportação completa do arquivo filtrado.
-            with tempfile.NamedTemporaryFile(dir=destino.resolve().parent, suffix=".xlsx", delete=False) as temporario:
-                caminho_temporario = Path(temporario.name)
-            try:
-                shutil.copyfile("output.xlsx", caminho_temporario)
-                caminho_temporario.replace(destino)
-            finally:
-                caminho_temporario.unlink(missing_ok=True)
-            print("jira.xlsx substituído pelo relatório filtrado.")
-    else:
-        dados = exportar_jira_excel(
-            'STATUSPAGE/time_status.csv', 'jira.xlsx', periodo=(inicio, fim))
-        print(
-            f"Arquivo jira.xlsx gerado: {dados['Issue Key'].nunique()} demandas")
+    dados = exportar_jira_excel(
+        'STATUSPAGE/time_status.csv', 'output.xlsx', periodo=(inicio, fim)
+    )
+    print(f"output.xlsx gerado: {dados['Issue Key'].nunique()} demandas"
+          + (" · filtro do usuário ativo." if separar else " · sem separação por usuário."))
+    if substituir_jira:
+        destino = Path("jira.xlsx")
+        # A troca ocorre somente após a exportação completa.
+        with tempfile.NamedTemporaryFile(dir=destino.resolve().parent, suffix=".xlsx", delete=False) as temporario:
+            caminho_temporario = Path(temporario.name)
+        try:
+            shutil.copyfile("output.xlsx", caminho_temporario)
+            caminho_temporario.replace(destino)
+        finally:
+            caminho_temporario.unlink(missing_ok=True)
+        print("jira.xlsx atualizado com o relatório da busca.")
 
 
 def buscarDemanda():
@@ -190,16 +206,14 @@ def buscarDemanda():
     inicio = inputText("Data inicial (AAAA-MM-DD)")
     fim = inputText("Data final (AAAA-MM-DD)")
     separar = confirmacao("Deseja separar as demandas pelo usuário?")
-    testar_direto = confirmacao(
-        "Testar histórico direto em jira_teste.xlsx?", default=False)
-    substituir = confirmar_substituicao() if separar and not testar_direto else False
+    substituir = confirmar_substituicao()
     consultar_demanda(config, evolutivas, inicio, fim,
-                      separar, substituir, testar_direto)
+                      separar, substituir)
 
 
 def confirmar_substituicao():
     from pathlib import Path
 
     acao = "Substituir" if Path("jira.xlsx").exists() else "Criar"
-    return confirmacao(f"{acao} jira.xlsx com as demandas do usuário? (Não mantém apenas output.xlsx)",
+    return confirmacao(f"{acao} jira.xlsx com o relatório da busca? (Não mantém apenas output.xlsx)",
                        default=False)

@@ -65,8 +65,11 @@ def planejar_demandas(grupos, revisoes, historico, limites_anteriores=None, meta
     acumulado = defaultdict(int, limites_anteriores or {})
     for item in historico:
         acumulado[item["issue"]] += int(item["time"])
-    limites = {item["issue"]: max(LIMITE_DEMANDA, item.get("desenvolvimento", 0))
-               for item in grupos}
+    desenvolvimento = defaultdict(int)
+    for item in grupos:
+        desenvolvimento[item["issue"]] += item.get("desenvolvimento", 0)
+    limites = {issue: max(LIMITE_DEMANDA, segundos)
+               for issue, segundos in desenvolvimento.items()}
     for issue in revisoes:
         limites[issue] = LIMITE_DEMANDA
     if not grupos and not revisoes:
@@ -93,6 +96,7 @@ def planejar_demandas(grupos, revisoes, historico, limites_anteriores=None, meta
                 segundos = min(TEMPO_REVISAO, restante, max(0, limites[issue] - acumulado[issue]))
                 if segundos >= 60:
                     resultado.append({"issue": issue, "str_date": data, "time": segundos // 60 * 60})
+                    issues.add((data, issue))
                     restante -= segundos // 60 * 60
                     acumulado[issue] += segundos // 60 * 60
             for indice, item in enumerate(ativos):
@@ -108,6 +112,7 @@ def planejar_demandas(grupos, revisoes, historico, limites_anteriores=None, meta
                 segundos = min(capacidade, restante, saldo_issue) // 60 * 60
                 if segundos:
                     resultado.append({"issue": item["issue"], "str_date": data, "time": segundos})
+                    issues.add((data, item["issue"]))
                     restante -= segundos
                     acumulado[item["issue"]] += segundos
                     cursor = inicio + timedelta(seconds=segundos)

@@ -206,7 +206,6 @@ class Aplicativo(tk.Tk):
         self.ano = tk.StringVar(value=str(hoje.year))
         self.modo = tk.StringVar(value="Demanda")
         self.separar = tk.BooleanVar(value=True)
-        self.testar_direto = tk.BooleanVar(value=False)
         for linha, (titulo, variavel) in enumerate((
             ("Evolutivas opcionais (ex. 1, 2)", self.evolutivas),
             ("Data inicial (AAAA-MM-DD)", self.inicio_busca),
@@ -218,8 +217,6 @@ class Aplicativo(tk.Tk):
         busca_opcoes.grid(row=3, column=0, sticky="w")
         ttk.Checkbutton(busca_opcoes, text="Separar demandas pelo usuário",
                         variable=self.separar).pack(side="left")
-        ttk.Checkbutton(busca_opcoes, text="Testar histórico direto",
-                        variable=self.testar_direto).pack(side="left", padx=8)
         ttk.Button(area, text="Buscar demandas", command=self.buscar_gui).grid(row=3, column=1, sticky="e")
         opcoes = ttk.Frame(area)
         opcoes.grid(row=4, column=0, columnspan=2, sticky="ew", pady=14)
@@ -508,24 +505,21 @@ class Aplicativo(tk.Tk):
             config = self.config_salva()
             evolutivas, inicio, fim = self.evolutivas.get(), self.inicio_busca.get(), self.fim_busca.get()
             separar = self.separar.get()
-            testar_direto = self.testar_direto.get()
             from .time_status import consultar_demanda
-            substituir = False
-            if separar and not testar_direto:
-                acao = "Substituir" if (PASTA / "jira.xlsx").exists() else "Criar"
-                substituir = messagebox.askyesno(
-                    "Demandas separadas",
-                    f"{acao} jira.xlsx com as demandas do usuário?\n"
-                    "Se escolher Não, apenas output.xlsx será gerado.",
-                    default=messagebox.NO,
-                )
+            acao = "Substituir" if (PASTA / "jira.xlsx").exists() else "Criar"
+            filtro = "Filtro do usuário ativo." if separar else "Sem separação por usuário."
+            substituir = messagebox.askyesno(
+                "Salvar relatório",
+                f"{acao} jira.xlsx com o relatório da busca?\n{filtro}\n"
+                "Se escolher Não, apenas output.xlsx será gerado.",
+                default=messagebox.NO,
+            )
             self.lote_preview = None
             self.executar_em_uma_tarefa(
-                lambda: consultar_demanda(config, evolutivas, inicio, fim, separar, substituir, testar_direto),
+                lambda: consultar_demanda(config, evolutivas, inicio, fim, separar, substituir),
                 lambda _: self.resumo.configure(
-                    text="Busca concluída. " + ("Teste salvo em jira_teste.xlsx." if testar_direto
-                                               else "jira.xlsx atualizado." if substituir or not separar
-                                               else "Relatório filtrado em output.xlsx.")
+                    text="Busca concluída. " + ("jira.xlsx atualizado." if substituir
+                                               else "Relatório salvo em output.xlsx.")
                 )
             )
         except (OSError, ValueError) as erro:
