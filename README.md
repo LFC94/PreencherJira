@@ -62,6 +62,10 @@ itens prioritários pendentes na mesma data.
 Para usar as folhas de ponto, coloque os PDFs em `pontos/` ao lado do
 executável. Ao gerar uma nova prévia ou recalcular os pendentes, o programa
 lê automaticamente a coluna **Horas Trabalhadas** de todos os PDFs.
+Na aba **Busca e lançamentos**, o aviso do ponto compara as horas trabalhadas
+com os registros locais de todos os modos. Use **Ver horas sem cobertura**
+para consultar os dias e saldos. Os avisos são informativos e não criam
+lançamentos nem são enviados ao Tempo.
 Datas sem horas registradas ficam fora do planejamento. Folhas com valores
 conflitantes para a mesma data interrompem o cálculo para conferência.
 Sem PDFs, a meta variável configurada continua sendo usada.
@@ -159,7 +163,8 @@ Certifique-se de ter o Python instalado em sua máquina com a versão 3.12.x par
 8. **Escolha se deseja separar as demandas por usuário:**
 
    **Se sim:**
-   O programa gera `output.xlsx` na raiz do projeto. Copie esse arquivo para `jira.xlsx` antes de escolher **Gerar Dados**.
+     O programa gera `output.xlsx` e pergunta se deseja substituir `jira.xlsx`
+     pelo relatório filtrado. Ao escolher Não, `jira.xlsx` permanece intacto.
 
    **Se não:**
    O programa lê `STATUSPAGE/time_status.csv`, normaliza os fusos horários da coluna `Created` e gera automaticamente `jira.xlsx` na raiz do projeto. Não é necessário copiar ou renomear o CSV.

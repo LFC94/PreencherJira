@@ -34,8 +34,11 @@ def exportar_jira_excel(arquivo_csv, destino="jira.xlsx", usuario=None):
     return arquivo
 
 
-def consultar_demanda(config, evolutivas, dataInicial, dataFinal, separar=False):
-    from datetime import date
+def consultar_demanda(config, evolutivas, dataInicial, dataFinal, separar=False, substituir_jira=False):
+    from datetime import date, timedelta
+    from pathlib import Path
+    import shutil
+    import tempfile
 
     inicio, fim = date.fromisoformat(dataInicial), date.fromisoformat(dataFinal)
     if inicio > fim:
@@ -71,8 +74,12 @@ def consultar_demanda(config, evolutivas, dataInicial, dataFinal, separar=False)
 
     print("".center(50, "_"))
     print(" Buscar as demandas ".center(50, "-"))
+    # Inclui demandas anteriores ao período que foram atualizadas ou continuam abertas.
+    fim_exclusivo = (fim + timedelta(days=1)).isoformat()
     key = {
-        "jql": f'"Equipe de atendimento" in ({equipes}) AND created >= {dataInicial} AND created <= {dataFinal} ORDER BY created DESC, updated DESC'}
+        "jql": f'"Equipe de atendimento" in ({equipes}) AND created < "{fim_exclusivo}" '
+               f'AND (created >= "{dataInicial}" OR updated >= "{dataInicial}" OR status != "Closed") '
+               'ORDER BY created DESC, updated DESC'}
 
     time_in_status(PROJECT, key, file_reader, pprint=True, is_printable=False,
                             output_format="csv", report_folder="STATUSPAGE",
@@ -87,6 +94,17 @@ def consultar_demanda(config, evolutivas, dataInicial, dataFinal, separar=False)
             'STATUSPAGE/time_status.csv', 'output.xlsx', config['user']
         )
         print(f"Arquivo filtrado gerado em output.xlsx: {dados['Issue Key'].nunique()} demandas")
+        if substituir_jira:
+            destino = Path("jira.xlsx")
+            # A troca ocorre somente após a exportação completa do arquivo filtrado.
+            with tempfile.NamedTemporaryFile(dir=destino.resolve().parent, suffix=".xlsx", delete=False) as temporario:
+                caminho_temporario = Path(temporario.name)
+            try:
+                shutil.copyfile("output.xlsx", caminho_temporario)
+                caminho_temporario.replace(destino)
+            finally:
+                caminho_temporario.unlink(missing_ok=True)
+            print("jira.xlsx substituído pelo relatório filtrado.")
     else:
         dados = exportar_jira_excel('STATUSPAGE/time_status.csv', 'jira.xlsx')
         print(f"Arquivo jira.xlsx gerado: {dados['Issue Key'].nunique()} demandas")
@@ -99,4 +117,13 @@ def buscarDemanda():
     inicio = inputText("Data inicial (AAAA-MM-DD)")
     fim = inputText("Data final (AAAA-MM-DD)")
     separar = confirmacao("Deseja separar as demandas pelo usuário?")
-    consultar_demanda(config, evolutivas, inicio, fim, separar)
+    substituir = confirmar_substituicao() if separar else False
+    consultar_demanda(config, evolutivas, inicio, fim, separar, substituir)
+
+
+def confirmar_substituicao():
+    from pathlib import Path
+
+    acao = "Substituir" if Path("jira.xlsx").exists() else "Criar"
+    return confirmacao(f"{acao} jira.xlsx com as demandas do usuário? (Não mantém apenas output.xlsx)",
+                       default=False)

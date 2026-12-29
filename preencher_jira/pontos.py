@@ -1,4 +1,7 @@
 import re
+import sqlite3
+from collections import defaultdict
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
@@ -42,3 +45,37 @@ def ler_metas_ponto(pasta="pontos"):
     if registros is None:
         return None
     return {item["data"].strftime("%d/%b/%Y"): item["segundos"] for item in registros}
+
+
+def horas_sem_cobertura(metas, caminho_banco, url, usuario, ano):
+    """Compara o ponto com os registros locais de todos os modos, sem alterar o banco."""
+    if metas is None:
+        return []
+    caminho = Path(caminho_banco)
+    totais = defaultdict(lambda: defaultdict(int))
+    if caminho.is_file():
+        with closing(sqlite3.connect(caminho.resolve().as_uri() + "?mode=ro", uri=True)) as banco:
+            try:
+                linhas = banco.execute("""
+                    SELECT data, modo, SUM(segundos) FROM lancamentos
+                    WHERE url = ? AND usuario = ? AND ano = ?
+                    GROUP BY data, modo
+                """, (url.rstrip("/"), usuario, ano)).fetchall()
+            except sqlite3.OperationalError as erro:
+                if "no such table" not in str(erro):
+                    raise
+                linhas = []
+        for data, modo, segundos in linhas:
+            totais[data][modo] += int(segundos or 0)
+
+    pendencias = []
+    for data, ponto in metas.items():
+        dia = datetime.strptime(data, "%d/%b/%Y")
+        if dia.year != ano or ponto <= 0:
+            continue
+        modos = totais[data]
+        planejado = sum(modos.values())
+        saldo = ponto - planejado
+        if saldo > 0:
+            pendencias.append({"data": dia, "ponto": ponto, "modos": dict(modos), "saldo": saldo})
+    return sorted(pendencias, key=lambda item: item["data"])

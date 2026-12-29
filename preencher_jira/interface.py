@@ -67,6 +67,8 @@ class Aplicativo(tk.Tk):
         self.minsize(760, 480)
         self.configuracao = {}
         self.campos = {}
+        self._cache_pontos = None
+        self._pendencias_ponto = []
         self.abas = ttk.Notebook(self)
         self.abas.pack(fill="both", expand=True, padx=12, pady=12)
         ttk.Label(self, text=f"Versão {IDENTIFICACAO}", anchor="e").pack(fill="x", padx=14, pady=(0, 8))
@@ -147,6 +149,13 @@ class Aplicativo(tk.Tk):
         ttk.Button(opcoes, text="Gerar prévia", command=self.previa_gui).pack(side="left", padx=8)
         ttk.Button(opcoes, text="Recalcular todos os pendentes",
                    command=self.recalcular_gui).pack(side="left", padx=8)
+        avisos = ttk.Frame(area)
+        avisos.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        self.aviso_ponto = ttk.Label(avisos, text="Verificação do ponto indisponível.")
+        self.aviso_ponto.pack(side="left")
+        self.ver_pendencias = ttk.Button(avisos, text="Ver horas sem cobertura",
+                                         command=self.exibir_pendencias_ponto, state="disabled")
+        self.ver_pendencias.pack(side="right", padx=8)
         self.resumo = ttk.Label(area, text="Selecione o tipo e o ano.")
         self.resumo.grid(row=6, column=0, columnspan=2, sticky="w")
         self.prev_tabela = ttk.Treeview(area, columns=("marcado", "data", "issue", "tempo", "estado"),
@@ -191,6 +200,9 @@ class Aplicativo(tk.Tk):
         self.prev_tabela.delete(*self.prev_tabela.get_children())
         for botao in (self.enviar_botao, self.checkbox_todos, self.ver_demanda, self.ver_dia):
             botao.configure(state="disabled")
+        self._pendencias_ponto = []
+        self.ver_pendencias.configure(state="disabled")
+        self.aviso_ponto.configure(text="Aguardando verificação do ponto.")
 
     def agendar_carga(self, *_):
         self.limpar_previa()
@@ -211,6 +223,7 @@ class Aplicativo(tk.Tk):
                 raise ValueError("Informe um ano entre 2000 e 2099.")
             config = self.config_salva()
             modo = self.modo.get()
+            self.atualizar_avisos_ponto(config, ano)
             from .lote_horas import LoteHoras
             lote = LoteHoras(config["url"], config["user"], ano, MODOS[modo],
                              caminho=PASTA / "lancamentos.sqlite3")
@@ -221,6 +234,63 @@ class Aplicativo(tk.Tk):
             self.exibir_previa((lote, linhas), config, ano, modo)
         except (OSError, ValueError, sqlite3.Error) as erro:
             self.resumo.configure(text=f"Não foi possível carregar: {erro}")
+
+    def atualizar_avisos_ponto(self, config, ano):
+        self._pendencias_ponto = []
+        self.ver_pendencias.configure(state="disabled")
+        try:
+            from .pontos import horas_sem_cobertura, ler_metas_ponto
+            pasta = PASTA / "pontos"
+            arquivos = sorted(pasta.glob("*.pdf")) if pasta.is_dir() else []
+            assinatura = tuple((str(p), p.stat().st_mtime_ns, p.stat().st_size) for p in arquivos)
+            if self._cache_pontos is None or self._cache_pontos[0] != assinatura:
+                self._cache_pontos = (assinatura, ler_metas_ponto(pasta))
+            metas = self._cache_pontos[1]
+            if metas is None:
+                self.aviso_ponto.configure(text="Nenhuma folha de ponto encontrada.")
+                return
+            self._pendencias_ponto = horas_sem_cobertura(
+                metas, PASTA / "lancamentos.sqlite3", config["url"], config["user"], ano
+            )
+            if self._pendencias_ponto:
+                saldo = sum(item["saldo"] for item in self._pendencias_ponto)
+                self.aviso_ponto.configure(
+                    text=f"Ponto · {len(self._pendencias_ponto)} dia(s) sem cobertura integral · {horas_formatadas(saldo)}"
+                )
+                self.ver_pendencias.configure(state="normal")
+            else:
+                self.aviso_ponto.configure(text=f"Ponto · Nenhuma hora sem cobertura em {ano}.")
+        except Exception as erro:
+            self.aviso_ponto.configure(text=f"Não foi possível verificar o ponto · {erro}")
+
+    def exibir_pendencias_ponto(self):
+        if not self._pendencias_ponto:
+            return
+        janela = tk.Toplevel(self)
+        janela.title(f"Horas sem cobertura · {self.ano.get()}")
+        janela.geometry("850x440")
+        area = ttk.Frame(janela, padding=12)
+        area.pack(fill="both", expand=True)
+        area.columnconfigure(0, weight=1)
+        area.rowconfigure(1, weight=1)
+        ttk.Label(area, text="Saldo entre o ponto e todos os registros locais. Avisos não são enviados ao Tempo.").grid(
+            row=0, column=0, sticky="w", pady=(0, 8))
+        colunas = ("data", "ponto", "demanda", "daily", "reuniao", "outros", "saldo")
+        tabela = ttk.Treeview(area, columns=colunas, show="headings")
+        for coluna, titulo in zip(colunas, ("Data", "Ponto", "Demanda", "Daily", "Reunião", "Outros", "Sem cobertura")):
+            tabela.heading(coluna, text=titulo)
+            tabela.column(coluna, width=115, minwidth=75, anchor="center")
+        tabela.grid(row=1, column=0, sticky="nsew")
+        barra = ttk.Scrollbar(area, command=tabela.yview)
+        barra.grid(row=1, column=1, sticky="ns")
+        tabela.configure(yscrollcommand=barra.set)
+        for item in self._pendencias_ponto:
+            modos = item["modos"]
+            outros = sum(valor for modo, valor in modos.items() if modo not in ("demanda", "daily", "reuniao"))
+            valores = (item["ponto"], modos.get("demanda", 0), modos.get("daily", 0),
+                       modos.get("reuniao", 0), outros, item["saldo"])
+            tabela.insert("", "end", values=(item["data"].strftime("%d/%m/%Y"),
+                          *(horas_formatadas(valor) for valor in valores)))
 
     def clicar_marcacao(self, evento):
         if self.executando or self.prev_tabela.identify_region(evento.x, evento.y) != "cell":
@@ -305,10 +375,22 @@ class Aplicativo(tk.Tk):
             evolutivas, inicio, fim = self.evolutivas.get(), self.inicio_busca.get(), self.fim_busca.get()
             separar = self.separar.get()
             from .time_status import consultar_demanda
+            substituir = False
+            if separar:
+                acao = "Substituir" if (PASTA / "jira.xlsx").exists() else "Criar"
+                substituir = messagebox.askyesno(
+                    "Demandas separadas",
+                    f"{acao} jira.xlsx com as demandas do usuário?\n"
+                    "Se escolher Não, apenas output.xlsx será gerado.",
+                    default=messagebox.NO,
+                )
             self.lote_preview = None
             self.executar_em_uma_tarefa(
-                lambda: consultar_demanda(config, evolutivas, inicio, fim, separar),
-                lambda _: self.resumo.configure(text="Busca concluída. Arquivo exportado.")
+                lambda: consultar_demanda(config, evolutivas, inicio, fim, separar, substituir),
+                lambda _: self.resumo.configure(
+                    text="Busca concluída. " + ("jira.xlsx atualizado." if substituir or not separar
+                                               else "Relatório filtrado em output.xlsx.")
+                )
             )
         except (OSError, ValueError) as erro:
             messagebox.showerror("Busca", str(erro))
@@ -387,6 +469,7 @@ class Aplicativo(tk.Tk):
             self.carregar_salvo()
             return
         lote, linhas = resultado
+        self.atualizar_avisos_ponto(config, ano)
         self.selecionados.clear()
         self._marcados_exibidos.clear()
         self.lote_preview = (lote, linhas, config, ano, modo)
