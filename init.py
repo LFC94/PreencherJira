@@ -1,7 +1,7 @@
 
-import preencher
-from time_status import buscarDemanda
-from uteis import menuTelas
+from preencher_jira import preencher
+from preencher_jira.time_status import buscarDemanda
+from preencher_jira.uteis import menuTelas
 
 
 def menu():

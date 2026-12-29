@@ -16,8 +16,8 @@ from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 from webdriver_manager.chrome import ChromeDriverManager
 
-from lote_horas import LoteHoras
-from uteis import confirmacao, menuTelas
+from .lote_horas import LoteHoras
+from .uteis import confirmacao, menuTelas
 
 config = json.load(open('config.json'))
 anoLancamento = 2023

@@ -4,7 +4,7 @@ import pandas as pd
 from jiraone import LOGIN, PROJECT, USER, endpoint, file_reader
 from jiraone.module import time_in_status
 
-from uteis import confirmacao, inputText
+from .uteis import confirmacao, inputText
 
 
 def exportar_jira_excel(arquivo_csv, destino="jira.xlsx", usuario=None):

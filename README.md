@@ -1,5 +1,25 @@
 # Jira
 
+## Estrutura do projeto
+
+```text
+init.py                     Entrada do menu no terminal
+interface.py                Entrada da interface Windows
+preencher_jira/
+    interface.py            Telas de configuração e consulta
+    preencher.py            Cálculo e lançamento de horas
+    time_status.py          Busca de demandas e exportação
+    lote_horas.py           Persistência dos lotes no SQLite
+    uteis.py                Componentes do menu de terminal
+exemplos/                   Planilhas de exemplo
+config.exemplo.json         Modelo de configuração
+gerar_executavel.ps1         Geração do executável Windows
+```
+
+Os arquivos de trabalho, como `config.json`, `jira.xlsx` e
+`lancamentos.sqlite3`, ficam na raiz ao executar pelo terminal.
+Na interface compilada, ficam ao lado do executável.
+
 ## Interface Windows
 
 Abra `dist/PreencherJira.exe` com dois cliques. Na aba **Configuração**,
