@@ -1,5 +1,17 @@
 # Jira
 
+## Interface Windows
+
+Abra `dist/PreencherJira.exe` com dois cliques. Na aba **Configuração**,
+edite os dados do Jira e as demais opções JSON e salve. O arquivo
+`config.json` fica ao lado do executável. Na aba **Dados**, abra
+`jira.xlsx`, `lancado.xlsx`, o histórico SQLite ou selecione um CSV.
+A interface permite consultar até 10.000 linhas por arquivo.
+
+Para gerar novamente o executável no Windows, execute
+`./gerar_executavel.ps1` na raiz do projeto após instalar as dependências
+de desenvolvimento com `pipenv sync --dev`.
+
 ## Pré-requisitos
 
 Certifique-se de ter o Python instalado em sua máquina com a versão 3.12.x para utilizar este script.
