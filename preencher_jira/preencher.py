@@ -239,7 +239,8 @@ def abrirExcel(historico=None, metas=None):
                            "desenvolvimento": tempo_desenvolvimento(eventos, fim)})
 
     lote = LoteHoras(config["url"], config["user"], anoLancamento, "demanda")
-    registros = planejar_demandas(grupos, curtas, historico or [], lote.totais_outros_anos(), metas)
+    registros = planejar_demandas(grupos, curtas, historico or [], lote.totais_outros_anos(), metas,
+                                  config.get("limites"))
     filtrados = registros if metas is not None else filtraFeriasTimeZerado(registros)
     return [item for item in filtrados
             if datetime.strptime(item["str_date"], "%d/%b/%Y").year == anoLancamento]
@@ -575,7 +576,7 @@ def verificarPeriodoInativo(str_date):
 def verificarDiasFaltante(daily=False, lancados=None, metas=None):
     return planejar_faltantes(
         anoLancamento, lancados or [], daily,
-        lambda data: not verificarPeriodoInativo(data), metas,
+        lambda data: not verificarPeriodoInativo(data), metas, config.get("limites"),
     )
 
 

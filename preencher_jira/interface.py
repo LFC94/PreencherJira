@@ -2,8 +2,10 @@ import json
 import os
 import queue
 import re
+import shutil
 import sqlite3
 import sys
+import tempfile
 import threading
 import unicodedata
 import webbrowser
@@ -700,9 +702,10 @@ class Aplicativo(tk.Tk):
         self.executar_em_uma_tarefa(tarefa, concluir)
 
     def criar_config(self):
+        from .distribuicao import LIMITES_PADRAO
         area = self.config_tab
         area.columnconfigure(1, weight=1)
-        area.rowconfigure(4, weight=1)
+        area.rowconfigure(5, weight=1)
         for linha, (chave, titulo) in enumerate(
             [("url", "URL do Jira"), ("user", "Usuário"), ("password", "Senha")]
         ):
@@ -712,9 +715,25 @@ class Aplicativo(tk.Tk):
             ttk.Entry(area, textvariable=valor, show="*" if chave == "password" else "").grid(
                 row=linha, column=1, sticky="ew", padx=10, pady=5
             )
-        ttk.Label(area, text="Férias e feriados").grid(row=3, column=0, columnspan=2, sticky="w", pady=(14, 4))
+        quadro_limites = ttk.LabelFrame(area, text="Limites de lançamento", padding=8)
+        quadro_limites.grid(row=3, column=0, columnspan=2, sticky="ew", pady=8)
+        self.campos_limites = {}
+        for i, (chave, titulo) in enumerate((
+            ("dailyMinMinutos", "Daily mín. (min)"), ("dailyMaxMinutos", "Daily máx. (min)"),
+            ("dailyPreferidoMin", "Preferido mín. (min)"),
+            ("dailyPreferidoMax", "Preferido máx. (min)"), ("demandaHoras", "Demanda (h)")
+        )):
+            ttk.Label(quadro_limites, text=titulo).grid(row=0, column=i, sticky="w", padx=5)
+            valor = tk.StringVar(value=str(LIMITES_PADRAO[chave]))
+            self.campos_limites[chave] = valor
+            ttk.Entry(quadro_limites, textvariable=valor, width=8).grid(
+                row=1, column=i, sticky="w", padx=5)
+        self.exceder_desenvolvimento = tk.BooleanVar(value=True)
+        ttk.Checkbutton(quadro_limites, text="Permitir teto maior se Desenvolvimento durar mais",
+                        variable=self.exceder_desenvolvimento).grid(row=2, column=0, columnspan=5, sticky="w")
+        ttk.Label(area, text="Férias e feriados").grid(row=4, column=0, columnspan=2, sticky="w", pady=(14, 4))
         painel = ttk.Frame(area)
-        painel.grid(row=4, column=0, columnspan=2, sticky="nsew")
+        painel.grid(row=5, column=0, columnspan=2, sticky="nsew")
         painel.columnconfigure(0, weight=1)
         painel.rowconfigure(0, weight=1)
         self.periodos = ttk.Treeview(painel, columns=("tipo", "inicio", "fim", "motivo"), show="headings")
@@ -737,7 +756,7 @@ class Aplicativo(tk.Tk):
         ttk.Button(acoes, text="Remover", command=self.remover_periodo).pack(side="left", padx=3)
         self.registros_periodos = {}
         botoes = ttk.Frame(area)
-        botoes.grid(row=5, column=0, columnspan=2, sticky="e", pady=(12, 0))
+        botoes.grid(row=6, column=0, columnspan=2, sticky="e", pady=(12, 0))
         ttk.Button(botoes, text="Recarregar", command=self.carregar_config).pack(side="left", padx=4)
         ttk.Button(botoes, text="Salvar config.json", command=self.salvar_config).pack(side="left", padx=4)
 
@@ -749,6 +768,11 @@ class Aplicativo(tk.Tk):
             self.configuracao = dados
             for chave, campo in self.campos.items():
                 campo.set(dados.get(chave, ""))
+            from .distribuicao import validar_limites
+            limites = validar_limites(dados.get("limites"))
+            for chave, campo in self.campos_limites.items():
+                campo.set(str(limites[chave]))
+            self.exceder_desenvolvimento.set(limites["excederSeDesenvolvimento"])
             self.periodos.delete(*self.periodos.get_children())
             self.registros_periodos.clear()
             for chave in ("periodoInativo", "periodoInativoFixo"):
@@ -761,6 +785,11 @@ class Aplicativo(tk.Tk):
         try:
             dados = dict(self.configuracao)
             dados.update({chave: campo.get() for chave, campo in self.campos.items()})
+            from .distribuicao import validar_limites
+            dados["limites"] = validar_limites({
+                **{chave: campo.get() for chave, campo in self.campos_limites.items()},
+                "excederSeDesenvolvimento": self.exceder_desenvolvimento.get(),
+            })
             for chave in ("periodoInativo", "periodoInativoFixo"):
                 dados[chave] = [
                     item for tipo, item in self.registros_periodos.values() if tipo == chave
@@ -853,6 +882,7 @@ class Aplicativo(tk.Tk):
         ttk.Button(barra, text="Abrir arquivo", command=self.escolher_arquivo).pack(side="left", padx=3)
         ttk.Button(barra, text="Importar horas lançadas", command=self.importar_lancado_gui).pack(side="left", padx=3)
         ttk.Button(barra, text="Pontos", command=self.exibir_pontos).pack(side="left", padx=3)
+        ttk.Button(barra, text="Importar pontos (PDF)", command=self.importar_pontos_gui).pack(side="left", padx=3)
         for nome in ("jira.xlsx", "lancado.xlsx", "lancamentos.sqlite3"):
             ttk.Button(barra, text=nome, command=lambda n=nome: self.abrir_dados(PASTA / n)).pack(side="left", padx=3)
         self.tabela = ttk.Treeview(area, show="headings")
@@ -936,6 +966,41 @@ class Aplicativo(tk.Tk):
             self.tabela.insert("", "end", values=["" if pd.isna(v) else str(v) for v in linha])
         self.status.configure(text=f"{nome} · {min(len(dados), 10000)} de {len(dados)} registros")
 
+    def importar_pontos_gui(self):
+        arquivos = filedialog.askopenfilenames(
+            title="Selecionar folhas de ponto", filetypes=[("Folhas de ponto PDF", "*.pdf")]
+        )
+        if not arquivos:
+            return
+        from .pontos import ler_pontos
+
+        try:
+            pasta = PASTA / "pontos"
+            fontes = [Path(arquivo).resolve() for arquivo in arquivos]
+            nomes = [fonte.name.casefold() for fonte in fontes]
+            if len(set(nomes)) != len(nomes):
+                raise ValueError("Selecione arquivos com nomes diferentes.")
+            # Valida as folhas antes de alterar a pasta usada pelo projeto.
+            with tempfile.TemporaryDirectory() as temporaria:
+                for fonte in fontes:
+                    shutil.copy2(fonte, Path(temporaria) / fonte.name)
+                ler_pontos(temporaria)
+            destinos = [(fonte, pasta / fonte.name) for fonte in fontes
+                        if fonte != (pasta / fonte.name).resolve()]
+            existentes = [destino.name for _, destino in destinos if destino.exists()]
+            if existentes and not messagebox.askyesno(
+                "Importar pontos", "Substituir os PDFs existentes?\n" + "\n".join(existentes)
+            ):
+                return
+            pasta.mkdir(parents=True, exist_ok=True)
+            for fonte, destino in destinos:
+                shutil.copy2(fonte, destino)
+            self._cache_pontos = None
+            self.registrar_log(f"Pontos importados: {len(destinos)} PDF(s).")
+            self.exibir_pontos()
+        except Exception as erro:
+            messagebox.showerror("Importar pontos", str(erro))
+
     def exibir_pontos(self):
         from .pontos import ler_pontos
 
@@ -955,8 +1020,16 @@ class Aplicativo(tk.Tk):
                     "Batidas adicionais": ", ".join(batidas[4:]),
                     "Total do dia": f"{horas:02d}:{minutos:02d}",
                     "Ajustado": "Sim" if item["ajustado"] else "",
+                    "Divergência": "; ".join(
+                        f"{nome}: {seg // 3600:02d}:{seg % 3600 // 60:02d}"
+                        for nome, seg in item["fontes"]
+                    ) if item["divergente"] else "",
                 })
             self.mostrar_dados(pd.DataFrame(linhas), "Folhas de ponto")
+            self.tabela.tag_configure("ponto_divergente", background="#ffc7c7", foreground="#8b0000")
+            for linha, item in zip(self.tabela.get_children(), registros):
+                if item["divergente"]:
+                    self.tabela.item(linha, tags=("ponto_divergente",))
         except Exception as erro:
             messagebox.showerror("Folhas de ponto", str(erro))
 

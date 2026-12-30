@@ -6,6 +6,23 @@ TEMPO_REVISAO = 45 * 60
 TEMPO_INTERMEDIARIO = 90 * 60
 LIMITE_DEMANDA = 300 * 3600
 
+LIMITES_PADRAO = {"dailyMinMinutos": 5, "dailyMaxMinutos": 17,
+                  "dailyPreferidoMin": 7, "dailyPreferidoMax": 10,
+                  "demandaHoras": 300, "excederSeDesenvolvimento": True}
+
+
+def validar_limites(valores=None):
+    limites = {**LIMITES_PADRAO, **(valores or {})}
+    for chave in LIMITES_PADRAO:
+        if chave != "excederSeDesenvolvimento":
+            limites[chave] = int(limites[chave])
+    if not (1 <= limites["dailyMinMinutos"] <= limites["dailyPreferidoMin"]
+            <= limites["dailyPreferidoMax"] <= limites["dailyMaxMinutos"] <= 1440):
+        raise ValueError("Os minutos da daily devem seguir a ordem mínimo, preferido mínimo, preferido máximo, máximo.")
+    if limites["demandaHoras"] <= 0:
+        raise ValueError("O limite por demanda deve ser positivo.")
+    return limites
+
 
 def tempo_desenvolvimento(eventos, fechamento=None):
     """Conta as horas úteis observadas entre entrada e saída de Desenvolvimento."""
@@ -42,12 +59,15 @@ def meta_para_data(data, metas):
     return meta_diaria(data) if metas is None else metas.get(data, 0)
 
 
-def tempo_daily(data):
+def tempo_daily(data, limites=None):
+    limites = validar_limites(limites)
     # A mesma data recebe a mesma duração na reserva e no lançamento.
     sorteio = Random(f"daily:{data}")
     if sorteio.random() < 0.8:
-        return sorteio.randint(7, 10) * 60
-    return round(sorteio.triangular(5, 17, 8)) * 60
+        return sorteio.randint(limites["dailyPreferidoMin"], limites["dailyPreferidoMax"]) * 60
+    minimo, maximo = limites["dailyMinMinutos"], limites["dailyMaxMinutos"]
+    moda = (limites["dailyPreferidoMin"] + limites["dailyPreferidoMax"]) // 2
+    return round(sorteio.triangular(minimo, maximo, moda)) * 60
 
 
 def resumir_historico(historico):
@@ -60,7 +80,9 @@ def resumir_historico(historico):
     return totais, issues
 
 
-def planejar_demandas(grupos, revisoes, historico, limites_anteriores=None, metas=None):
+def planejar_demandas(grupos, revisoes, historico, limites_anteriores=None, metas=None, parametros=None):
+    parametros = validar_limites(parametros)
+    teto = parametros["demandaHoras"] * 3600
     totais, issues = resumir_historico(historico)
     acumulado = defaultdict(int, limites_anteriores or {})
     for item in historico:
@@ -68,10 +90,10 @@ def planejar_demandas(grupos, revisoes, historico, limites_anteriores=None, meta
     desenvolvimento = defaultdict(int)
     for item in grupos:
         desenvolvimento[item["issue"]] += item.get("desenvolvimento", 0)
-    limites = {issue: max(LIMITE_DEMANDA, segundos)
+    limites = {issue: max(teto, segundos) if parametros["excederSeDesenvolvimento"] else teto
                for issue, segundos in desenvolvimento.items()}
     for issue in revisoes:
-        limites[issue] = LIMITE_DEMANDA
+        limites[issue] = teto
     if not grupos and not revisoes:
         return []
     datas = [item["inicio"].date() for item in grupos]
@@ -86,7 +108,7 @@ def planejar_demandas(grupos, revisoes, historico, limites_anteriores=None, meta
         ativos.sort(key=lambda item: (item["duracao"], str(item["issue"])))
         curtas = [issue for issue, inicio in revisoes.items() if inicio.date() == dia]
         if (ativos or curtas) and (metas is not None or dia.weekday() < 5):
-            reserva = 0 if (data, "GRA-149") in issues else tempo_daily(data)
+            reserva = 0 if (data, "GRA-149") in issues else tempo_daily(data, parametros)
             restante = max(0, meta_para_data(data, metas) - totais[data] - reserva)
             cursor = datetime.combine(dia, datetime.min.time()).replace(hour=8)
             fim_expediente = cursor.replace(hour=18)
@@ -120,7 +142,8 @@ def planejar_demandas(grupos, revisoes, historico, limites_anteriores=None, meta
     return resultado
 
 
-def planejar_faltantes(ano, historico, daily, dia_ativo, metas=None):
+def planejar_faltantes(ano, historico, daily, dia_ativo, metas=None, parametros=None):
+    parametros = validar_limites(parametros)
     totais, issues = resumir_historico(historico)
     resultado = []
     dia = datetime(ano, 1, 1)
@@ -132,12 +155,12 @@ def planejar_faltantes(ano, historico, daily, dia_ativo, metas=None):
         if dia_permitido and (data, issue) not in issues:
             saldo = max(0, meta_para_data(data, metas) - totais[data])
             if daily:
-                segundos = tempo_daily(data)
+                segundos = tempo_daily(data, parametros)
                 if saldo < segundos:
                     dia += timedelta(days=1)
                     continue
             else:
-                reserva = 0 if (data, "GRA-149") in issues else tempo_daily(data)
+                reserva = 0 if (data, "GRA-149") in issues else tempo_daily(data, parametros)
                 segundos = max(0, saldo - reserva)
             segundos = segundos // 60 * 60
             if segundos:

@@ -2,6 +2,14 @@
   "user": "l@br",
   "password": "*",
   "url": "https://jira.com.br/",
+  "limites": {
+    "dailyMinMinutos": 5,
+    "dailyMaxMinutos": 17,
+    "dailyPreferidoMin": 7,
+    "dailyPreferidoMax": 10,
+    "demandaHoras": 300,
+    "excederSeDesenvolvimento": true
+  },
   "periodoInativo": [
     {
       "inicio": "01/01/2023",

@@ -30,13 +30,17 @@ def ler_pontos(pasta="pontos"):
             batidas = re.findall(r"\b\d{2}:\d{2}\b", trecho)
             batidas = [hora for i, hora in enumerate(batidas) if i == 0 or hora != batidas[i - 1]]
             chave = dia.strftime("%d/%b/%Y")
-            if chave in registros and registros[chave]["segundos"] != segundos:
-                raise ValueError(f"Folhas com horas divergentes em {data[1]}.")
-            registros[chave] = {"data": dia, "segundos": segundos, "batidas": batidas,
-                                "ajustado": "Inserido" in linha or "*" in trecho}
             encontrados += 1
+            if chave in registros:
+                registros[chave]["fontes"].append((arquivo.name, segundos))
+                continue
+            registros[chave] = {"data": dia, "segundos": segundos, "batidas": batidas,
+                                "ajustado": "Inserido" in linha or "*" in trecho,
+                                "fontes": [(arquivo.name, segundos)]}
         if not encontrados:
             raise ValueError(f"Não foi possível ler horas trabalhadas em {arquivo.name}.")
+    for registro in registros.values():
+        registro["divergente"] = len({segundos for _, segundos in registro["fontes"]}) > 1
     return sorted(registros.values(), key=lambda item: item["data"])
 
 
