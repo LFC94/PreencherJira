@@ -261,6 +261,9 @@ class Aplicativo(tk.Tk):
         self.checkbox_todos = ttk.Checkbutton(acoes, text="Marcar todos", variable=self.marcar_todos,
                                               command=self.alternar_todos, state="disabled")
         self.checkbox_todos.pack(side="left", padx=8)
+        self.metodo_envio = tk.StringVar(value="Selenium")
+        ttk.Combobox(acoes, textvariable=self.metodo_envio, values=("Selenium", "API Jira"),
+                     state="readonly", width=12).pack(side="right", padx=6)
         self.enviar_botao = ttk.Button(acoes, text="Enviar pendentes", command=self.enviar_gui, state="disabled")
         self.enviar_botao.pack(side="right")
         self.lote_preview = None
@@ -678,8 +681,10 @@ class Aplicativo(tk.Tk):
         escolhidas = [linha for linha in linhas if linha[0] in self.selecionados and linha[-1] == "novo"]
         if not escolhidas or any(linha[-1] == "incerto" for linha in linhas):
             return
+        metodo = self.metodo_envio.get()
+        destino = "Jira (worklog nativo)" if metodo == "API Jira" else "Tempo"
         if not messagebox.askyesno("Confirmar envio",
-                                   f"Enviar {len(escolhidas)} item(ns) selecionado(s) de {modo} ({ano}) ao Tempo?"):
+                                   f"Enviar {len(escolhidas)} item(ns) de {modo} ({ano}) via {metodo} ao {destino}?"):
             return
         from . import preencher
         preencher.config = config
@@ -687,7 +692,12 @@ class Aplicativo(tk.Tk):
         def concluir(_):
             self.carregar_salvo()
             messagebox.showinfo("Envio", "Envio concluído.")
-        self.executar_em_uma_tarefa(lambda: preencher.enviar_lote(lote, escolhidas), concluir)
+        if metodo == "API Jira":
+            from .envio_api import enviar_lote_api
+            tarefa = lambda: enviar_lote_api(config, lote, escolhidas)
+        else:
+            tarefa = lambda: preencher.enviar_lote(lote, escolhidas)
+        self.executar_em_uma_tarefa(tarefa, concluir)
 
     def criar_config(self):
         area = self.config_tab
