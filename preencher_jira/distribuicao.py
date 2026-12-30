@@ -4,7 +4,7 @@ from random import Random
 
 TEMPO_REVISAO = 45 * 60
 TEMPO_INTERMEDIARIO = 90 * 60
-LIMITE_DEMANDA = 260 * 3600
+LIMITE_DEMANDA = 300 * 3600
 
 
 def tempo_desenvolvimento(eventos, fechamento=None):

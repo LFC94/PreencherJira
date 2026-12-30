@@ -142,29 +142,16 @@ def consultar_demanda(config, evolutivas, dataInicial, dataFinal, separar=False,
     }
     )
 
-    # count_start_at = 0
-    # validate = LOGIN.get(endpoint.myself())
-    # print(validate)
-    # extract = LOGIN.get(endpoint.search_users(count_start_at))
-    # print(endpoint.search_users(count_start_at))
-    # print(extract)
-
-    # key = ["COM-12", "COM-14"]
-    # key = "COM-12"  # as a string
-    # key = "COM-12,COM-14" # a string separated by comma
-    # key = 10034 # an integer denoting the issueid
-    # key = ["COM-12", "COM-114", "TPS-14", 10024] # a list of issue keys or issue ids
-    # # a dict using JQL
-    # name = config['user']
-    # key = {
-    #     "jql": 'updated >= 2022-01-01 AND updated <= 2022-12-31 AND author in ("'+name+'") ORDER BY updated DESC'}
-
     print("".center(50, "_"))
     print(" Buscar as demandas ".center(50, "-"))
+
+    # Filtro para  ignorar sub-tarefas
+    tipo = "issuetype in standardIssueTypes()"
+
     # Inclui demandas anteriores ao período com atualização desde a data inicial.
     fim_exclusivo = (fim + timedelta(days=1)).isoformat()
     periodo = f'created < "{fim_exclusivo}" AND updated >= "{dataInicial}"  AND updated < "{fim_exclusivo}"'
-    key = {"jql": f'{filtro_origem} AND {periodo} ORDER BY created DESC, updated DESC'}
+    key = {"jql": f'{tipo} AND {filtro_origem} AND {periodo} ORDER BY created DESC, updated DESC'}
     print(f"consulta: {key.get("jql")}")
 
     from time import perf_counter
