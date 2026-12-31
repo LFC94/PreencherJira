@@ -124,16 +124,25 @@ def consultar_demanda(config, evolutivas, dataInicial, dataFinal, separar=False,
                   for item in evolutivas.split(",") if item.strip()]
     if any(not item.isascii() or not item.isdigit() for item in evolutivas):
         raise ValueError("Informe evolutivas numéricas separadas por vírgula.")
+
+    fim_exclusivo = (fim + timedelta(days=1)).isoformat()
+    
     equipes = ", ".join(
         f'"Evolutiva {item}"' for item in dict.fromkeys(evolutivas))
     usuario_jql = json.dumps(str(config["user"]).strip(), ensure_ascii=False)
     desenvolvedor = f'"Desenvolvedor" in ({usuario_jql})'
     filtro_equipe = f'"Equipe de atendimento" in ({equipes}) OR ' if equipes else ""
     filtro_origem = f"({filtro_equipe}{desenvolvedor})"
-    if separar and equipes:
-        equipe_com_autor = (f'("Equipe de atendimento" in ({equipes}) '
+    if separar:
+        if equipes:
+            equipe_com_autor = (f'("Equipe de atendimento" in ({equipes}) '
                             f'AND status CHANGED BY {usuario_jql})')
-        filtro_origem = f"({equipe_com_autor} OR {desenvolvedor})"
+            filtro_origem = f"({equipe_com_autor} OR {desenvolvedor})"
+        else:
+            autor = (
+                f'issuekey IN updatedBy({usuario_jql}, "{dataInicial}", "{fim_exclusivo}")')
+            filtro_origem = f"({autor} OR {desenvolvedor})"
+
     LOGIN.api = False
     LOGIN(**{
         "user": config['user'],
@@ -149,7 +158,6 @@ def consultar_demanda(config, evolutivas, dataInicial, dataFinal, separar=False,
     tipo = "issuetype in standardIssueTypes()"
 
     # Inclui demandas anteriores ao período com atualização desde a data inicial.
-    fim_exclusivo = (fim + timedelta(days=1)).isoformat()
     periodo = f'created < "{fim_exclusivo}" AND updated >= "{dataInicial}"  AND updated < "{fim_exclusivo}"'
     key = {"jql": f'{tipo} AND {filtro_origem} AND {periodo} ORDER BY created DESC, updated DESC'}
     print(f"consulta: {key.get("jql")}")
